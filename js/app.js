@@ -1,8 +1,11 @@
-import { STATUS, HISTORIA_CONCLUIDA, calcularStatus, principalAtual, perdidasAoConcluir, perdidasAoIniciar, iniciamSozinhas, trofeusGarantidos, lerBackup } from './logica.js';
+import { STATUS, calcularStatus, principalAtual, perdidasAoConcluir, perdidasAoIniciar, iniciamSozinhas, recuamCom, trofeusGarantidos, lerProgresso, lerBackup } from './logica.js';
 
 const CHAVE = 'kcd2-missoes:progresso';
+const CHAVE_COPIA = 'kcd2-missoes:original-';
 const MARCACOES_ATE_LEMBRETE = 15;
 const LIMITE_AGORA = 8;
+const TOQUE_DUPLO_MS = 500;
+const TOQUE_DUPLO_PX = 30;
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -14,6 +17,7 @@ let porNumero = new Map();
 let status = new Map();
 let avisoTimer;
 let avisoVisivel = false;
+let toqueAnterior = null;
 let ultimoAvanco = -Infinity;
 let aberto = null; // { tipo: 'missao' | 'trofeu', n, revelado }
 let origem = null; // de onde a folha foi aberta, para devolver o foco
@@ -23,16 +27,29 @@ const filtroTrofeus = { situacao: 'pendentes', conteudo: 'Jogo base' };
 
 /* ---------- Progresso salvo no aparelho ---------- */
 
-const estado = carregar();
+let estado = null; // só existe depois que o guia carrega
+let gravado = null; // último texto visto no aparelho, para notar o que outra aba gravou
+let originalComDefeito = null; // vai para uma cópia antes de ser substituído
 
-function carregar() {
-  let salvo = {};
+function lerAparelho() {
   try {
-    salvo = JSON.parse(localStorage.getItem(CHAVE)) ?? {};
-  } catch { /* sem dados ou dados ilegíveis: começa vazio */ }
-  return {
+    return localStorage.getItem(CHAVE);
+  } catch {
+    return null;
+  }
+}
+
+/** Passa a usar o texto salvo. Devolve false se ele for ilegível. */
+function carregar(texto) {
+  const lido = lerProgresso(texto, missoes, trofeus);
+  gravado = texto;
+  if (!lido || lido.defeito) originalComDefeito = texto;
+  if (!lido && estado) return false; // o que está na memória é melhor do que nada
+  const salvo = lido ?? {};
+  estado = {
     missoes: new Set(salvo.missoes), // concluídas
     iniciadas: new Set(salvo.iniciadas),
+    sozinhas: new Set(salvo.sozinhas), // das iniciadas, as que o app começou
     trofeus: new Set(salvo.trofeus),
     semBackup: salvo.semBackup ?? 0,
     lembrarEm: salvo.lembrarEm ?? MARCACOES_ATE_LEMBRETE,
@@ -41,19 +58,59 @@ function carregar() {
     autoAplicado: salvo.autoAplicado ?? false,
     inicioAplicado: salvo.inicioAplicado ?? false,
   };
+  return Boolean(lido);
 }
 
 function salvar() {
+  const texto = JSON.stringify({
+    ...estado, missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], sozinhas: [...estado.sozinhas], trofeus: [...estado.trofeus],
+  });
   try {
-    localStorage.setItem(CHAVE, JSON.stringify({
-      ...estado, missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], trofeus: [...estado.trofeus],
-    }));
+    if (originalComDefeito !== null) {
+      localStorage.setItem(`${CHAVE_COPIA}${Date.now()}`, originalComDefeito);
+      originalComDefeito = null;
+    }
+    localStorage.setItem(CHAVE, texto);
+    gravado = texto;
     return true;
   } catch {
     avisar('Não foi possível salvar neste navegador. Verifique se ele está em modo anônimo.');
     return false;
   }
 }
+
+/** Adota o que outra aba gravou. Devolve true se algo mudou: o que foi calculado antes disso não vale mais. */
+function sincronizar() {
+  const texto = lerAparelho();
+  // Se o texto sumiu, a memória tem a única cópia do progresso.
+  if (!estado || texto === null || texto === gravado || !carregar(texto)) return false;
+  if ($('#confirmar').open) $('#confirmar').close();
+  desenhar();
+  avisar('Atualizado com o que você mudou em outra aba');
+  return true;
+}
+
+const copiar = (e) => ({
+  ...e, missoes: new Set(e.missoes), iniciadas: new Set(e.iniciadas), sozinhas: new Set(e.sozinhas), trofeus: new Set(e.trofeus),
+});
+
+/** Único caminho para alterar o estado: se não der para gravar, nada muda. O objeto anterior fica intacto e serve para desfazer. */
+function mudar(alterar) {
+  sincronizar();
+  const anterior = estado;
+  estado = copiar(anterior);
+  alterar();
+  const salvou = salvar();
+  if (!salvou) estado = anterior;
+  desenhar();
+  return salvou;
+}
+
+// Só o progresso: preferências mudadas depois continuam como estão.
+const voltarPara = (anterior) => mudar(() => {
+  const { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, semBackup } = copiar(anterior);
+  Object.assign(estado, { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, semBackup });
+});
 
 /* ---------- Peças de tela ---------- */
 
@@ -127,7 +184,6 @@ const comAtalhos = (t) => esc(t).replace(/(?<!&)#(\d{1,3})\b/g, (tudo, n) =>
 const paragrafos = (texto) => String(texto ?? '')
   .replace(/\s*🏆\s*/gu, '\n🏆 ').split('\n').filter((l) => l.trim())
   .map((l) => `<p class="nota">${comAtalhos(l.replace(/^▶\s*/, '').trim())}</p>`).join('');
-
 
 /* ---------- Telas ---------- */
 
@@ -266,6 +322,7 @@ const TELAS = { agora: telaAgora, missoes: telaMissoes, trofeus: telaTrofeus, aj
 const telaAtiva = () => (TELAS[location.hash.slice(1)] ? location.hash.slice(1) : 'agora');
 
 function desenhar() {
+  if (!estado) return; // ainda carregando, ou o guia falhou: a mensagem na tela continua valendo
   status = calcularStatus(missoes, estado.missoes);
   const foco = descreverFoco();
   const tela = telaAtiva();
@@ -282,12 +339,13 @@ function desenhar() {
 // A tela é redesenhada a cada mudança. Sem isto, teclado e leitor de tela voltariam ao início.
 
 function descreverFoco() {
-  const el = document.activeElement?.closest?.('[data-acao]');
+  const el = document.activeElement?.closest?.('[data-acao], [data-filtro], #busca, #spoilers');
   if (!el || el.closest('#aviso')) return null;
-  const { acao, n, valor } = el.dataset;
+  const { acao, n, valor, filtro, campo } = el.dataset;
   return {
     area: el.closest('#detalhe') ? '#detalhe' : '#tela',
-    seletor: `[data-acao="${acao}"]${n ? `[data-n="${n}"]` : ''}${valor ? `[data-valor="${valor}"]` : ''}`,
+    seletor: el.id ? `#${el.id}` : filtro ? `[data-filtro="${filtro}"][data-campo="${campo}"]`
+      : `[data-acao="${acao}"]${n ? `[data-n="${n}"]` : ''}${valor ? `[data-valor="${valor}"]` : ''}`,
     acao,
     posicao: [...document.querySelectorAll('#tela .item')].indexOf(el.closest('.item')),
   };
@@ -392,6 +450,7 @@ function avisar(texto, desfazer) {
   if (desfazer) {
     el.querySelector('button').onclick = () => {
       esconderAviso();
+      if (sincronizar()) return;
       desfazer();
       if (semFoco()) devolverFoco(foco ?? origem);
     };
@@ -399,11 +458,11 @@ function avisar(texto, desfazer) {
   avisoTimer = setTimeout(esconderAviso, 6000);
 }
 
-function confirmar({ titulo, corpo, sim, perigo }) {
+function confirmar({ titulo, corpo, sim, nao = 'Cancelar', perigo }) {
   esconderAviso();
   const d = $('#confirmar');
   d.innerHTML = `<h2 id="confirmar-titulo">${esc(titulo)}</h2>${corpo}
-    <div class="botoes"><button class="botao" value="nao" autofocus>Cancelar</button>
+    <div class="botoes"><button class="botao" value="nao" autofocus>${esc(nao)}</button>
     <button class="botao ${perigo ? 'perigo' : 'forte'}" value="sim">${esc(sim)}</button></div>`;
   d.showModal();
   d.scrollTop = 0;
@@ -416,31 +475,8 @@ function confirmar({ titulo, corpo, sim, perigo }) {
   });
 }
 
-// "soma" conta para o lembrete de backup: 1 ao marcar algo, -1 ao desfazer.
-const somarAoLembrete = (soma) => { estado.semBackup = Math.max(0, estado.semBackup + soma); };
-
-function alternarTrofeu(n, soma) {
-  const set = estado.trofeus;
-  if (!set.delete(n)) set.add(n);
-  somarAoLembrete(soma);
-  const salvou = salvar();
-  desenhar();
-  return salvou;
-}
-
 // Toque no quadradinho: pendente > iniciada > concluída > pendente.
 const PROXIMO = { pendente: 'iniciada', iniciada: 'concluida', concluida: 'pendente' };
-
-function gravarProgresso(n, novo, soma) {
-  estado.missoes.delete(n);
-  estado.iniciadas.delete(n);
-  if (novo === 'concluida') estado.missoes.add(n);
-  if (novo === 'iniciada') estado.iniciadas.add(n);
-  somarAoLembrete(soma);
-  const salvou = salvar();
-  desenhar();
-  return salvou;
-}
 
 async function definirProgresso(n, novo) {
   const m = porNumero.get(n);
@@ -454,15 +490,16 @@ async function definirProgresso(n, novo) {
     // As que você já começou vêm primeiro; depois, as mais fáceis de perder.
     const comecada = (p) => estado.iniciadas.has(p.n);
     perde.sort((a, b) => comecada(b) - comecada(a) || porRisco(a, b));
-    const extra = (p) => (comecada(p) ? ' <span class="s-iniciada">(iniciada)</span>' : '')
-      + (risco(p) === 0 ? ' <span class="ambar">(muito perdível)</span>' : '');
+    const linha = (p) => (escondida(p) ? nomeMissao(p) : `#${p.n} ${esc(p.pt)}`
+      + (comecada(p) ? ' <span class="s-iniciada">(iniciada)</span>' : '')
+      + (risco(p) === 0 ? ' <span class="ambar">(muito perdível)</span>' : ''));
     const seguir = await confirmar({
       titulo: `Você vai perder ${contar(perde.length)}`,
-      corpo: `<p class="nota">Ao ${iniciando ? 'iniciar' : 'concluir'} ${esc(m.pt)}, o prazo destas missões acaba:</p>
-        <ul>${perde.map((p) => `<li>#${p.n} ${esc(p.pt)}${extra(p)}</li>`).join('')}</ul>`,
+      corpo: `<p class="nota">Ao ${iniciando ? 'iniciar' : 'concluir'} ${esc(nomeMissao(m))}, o prazo destas missões acaba:</p>
+        <ul>${perde.map((p) => `<li>${linha(p)}</li>`).join('')}</ul>`,
       sim: iniciando ? 'Iniciar mesmo assim' : 'Concluir mesmo assim', perigo: true,
     });
-    if (!seguir) return;
+    if (!seguir || sincronizar()) return;
   }
 
   const ganhos = novo === 'concluida'
@@ -472,33 +509,32 @@ async function definirProgresso(n, novo) {
   const retirados = antes === 'concluida'
     ? trofeus.filter((t) => t.auto?.includes(n) && estado.trofeus.has(t.n))
     : [];
-  ganhos.forEach((t) => estado.trofeus.add(t.n));
-  retirados.forEach((t) => estado.trofeus.delete(t.n));
 
-  // Mesma ideia para as missões que começam sozinhas.
+  // Mesma ideia para as missões que começam sozinhas. As que a pessoa iniciou não recuam.
   const comecam = novo === 'concluida'
     ? iniciamSozinhas(missoes, estado.missoes, new Set(estado.missoes).add(n)).filter((x) => !estado.iniciadas.has(x.n))
     : [];
-  const recuam = antes === 'concluida'
-    ? missoes.filter((x) => x.inicia?.includes(n) && estado.iniciadas.has(x.n))
-    : [];
-  comecam.forEach((x) => estado.iniciadas.add(x.n));
-  recuam.forEach((x) => estado.iniciadas.delete(x.n));
+  const recuam = antes === 'concluida' ? recuamCom(missoes, estado.sozinhas, n) : [];
 
-  const soma = novo === 'concluida' ? 1 : 0;
-  if (!gravarProgresso(n, novo, soma)) return;
+  const anterior = estado;
+  const salvou = mudar(() => {
+    ganhos.forEach((t) => estado.trofeus.add(t.n));
+    retirados.forEach((t) => estado.trofeus.delete(t.n));
+    [n, ...recuam.map((x) => x.n)].forEach((x) => ['missoes', 'iniciadas', 'sozinhas'].forEach((k) => estado[k].delete(x)));
+    comecam.forEach((x) => estado.iniciadas.add(x.n) && estado.sozinhas.add(x.n));
+    if (novo === 'iniciada') estado.iniciadas.add(n);
+    if (novo === 'concluida') {
+      estado.missoes.add(n);
+      estado.semBackup += 1; // conta para o lembrete de backup
+    }
+  });
+  if (!salvou) return;
 
   if (novo === 'concluida' && $('#detalhe').open) $('#detalhe').close();
   const texto = { pendente: 'voltou a pendente', iniciada: 'iniciada', concluida: 'concluída' }[novo];
   const sobreTrofeus = [textoTrofeus(ganhos, 'conquistado'), textoTrofeus(retirados, 'desmarcado')].filter(Boolean);
   const sobreMissoes = [textoIniciadas(comecam), recuam.length && `Também ${recuam.length > 1 ? 'voltaram' : 'voltou'} a pendente: ${nomes(recuam)}`].filter(Boolean);
-  avisar([`${nomeMissao(m)} ${texto}`, ...sobreMissoes, ...sobreTrofeus].join('. '), () => {
-    comecam.forEach((x) => estado.iniciadas.delete(x.n));
-    recuam.forEach((x) => estado.iniciadas.add(x.n));
-    ganhos.forEach((t) => estado.trofeus.delete(t.n));
-    retirados.forEach((t) => estado.trofeus.add(t.n));
-    gravarProgresso(n, antes, -soma);
-  });
+  avisar([`${nomeMissao(m)} ${texto}`, ...sobreMissoes, ...sobreTrofeus].join('. '), () => voltarPara(anterior));
 }
 
 const nomes = (lista) => lista.map(nomeMissao).join(', ');
@@ -506,31 +542,58 @@ const textoIniciadas = (lista) => (lista.length ? `${lista.length > 1 ? 'Iniciad
 const textoTrofeus = (lista, verbo) => (lista.length
   ? `${lista.length > 1 ? `Troféus ${verbo}s` : `Troféu ${verbo}`}: ${lista.map((t) => t.nome).join(', ')}` : '');
 
-// Uma única vez cada, para quem já tinha missões concluídas antes destes recursos.
-function aplicarAutomaticosAntigos() {
-  if (estado.autoAplicado && estado.inicioAplicado) return;
+/** Primeira leitura do progresso, com o que versões antigas ainda não aplicavam e o aviso de dado com defeito. */
+async function abrirProgresso() {
+  const legivel = carregar(lerAparelho());
+  const defeito = originalComDefeito !== null;
+  // Uma única vez cada, para quem já tinha missões concluídas antes destes recursos.
   const ganhos = estado.autoAplicado ? [] : trofeusGarantidos(trofeus, estado.missoes, estado.trofeus);
   const comecam = estado.inicioAplicado ? []
     : iniciamSozinhas(missoes, null, estado.missoes).filter((m) => !estado.iniciadas.has(m.n));
-  ganhos.forEach((t) => estado.trofeus.add(t.n));
-  comecam.forEach((m) => estado.iniciadas.add(m.n));
-  Object.assign(estado, { autoAplicado: true, inicioAplicado: true });
-  const texto = [textoIniciadas(comecam), textoTrofeus(ganhos, 'conquistado')].filter(Boolean).join('. ');
-  if (salvar() && texto && estado.missoes.size) avisar(texto);
+  if (!defeito && estado.autoAplicado && estado.inicioAplicado) {
+    desenhar();
+    return;
+  }
+  const salvou = mudar(() => {
+    ganhos.forEach((t) => estado.trofeus.add(t.n));
+    comecam.forEach((m) => estado.iniciadas.add(m.n) && estado.sozinhas.add(m.n));
+    Object.assign(estado, { autoAplicado: true, inicioAplicado: true });
+  });
+  const texto = salvou && estado.missoes.size
+    ? [textoIniciadas(comecam), textoTrofeus(ganhos, 'conquistado')].filter(Boolean).join('. ') : '';
+  if (!defeito) {
+    if (texto) avisar(texto);
+    return;
+  }
+  const importarAgora = await confirmar({
+    titulo: legivel ? 'Parte do progresso não pôde ser lida' : 'O progresso salvo não pôde ser lido',
+    corpo: `<p class="nota">${legivel
+      ? 'Os dados guardados neste aparelho têm um defeito. O que estava certo foi mantido. Confira suas marcações.'
+      : 'Os dados guardados neste aparelho estão danificados, e o app abriu vazio.'}</p>
+      <p class="nota">${salvou ? 'Uma cópia do original ficou guardada neste navegador.' : 'Não foi possível salvar neste navegador, e o original continua como estava.'}
+      Se você tem um backup, pode importá-lo agora.</p>${texto ? `<p class="nota">${esc(texto)}.</p>` : ''}`,
+    nao: 'Fechar', sim: 'Importar backup',
+  });
+  if (importarAgora) $('#arquivo').click();
 }
 
 function marcarTrofeu(n) {
   const feito = !estado.trofeus.has(n);
-  const soma = feito ? 1 : 0;
-  if (!alternarTrofeu(n, soma)) return;
-  avisar(`${trofeus.find((t) => t.n === n).nome} ${feito ? 'conquistado' : 'desmarcado'}`, () => alternarTrofeu(n, -soma));
+  const anterior = estado;
+  const salvou = mudar(() => {
+    if (feito) estado.trofeus.add(n);
+    else estado.trofeus.delete(n);
+    if (feito) estado.semBackup += 1;
+  });
+  if (!salvou) return;
+  avisar(`${trofeus.find((t) => t.n === n).nome} ${feito ? 'conquistado' : 'desmarcado'}`, () => voltarPara(anterior));
 }
 
 async function exportar() {
   const agora = new Date();
   const texto = JSON.stringify({
     app: 'kcd2-missoes', versao: 1, exportadoEm: agora.toISOString(),
-    missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], trofeus: [...estado.trofeus],
+    missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], sozinhas: [...estado.sozinhas], trofeus: [...estado.trofeus],
   });
   const nome = `kcd2-backup-${agora.toLocaleDateString('sv')}.json`;
   const arquivo = new File([texto], nome, { type: 'application/json' });
@@ -551,10 +614,8 @@ async function exportar() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
-  Object.assign(estado, { semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE, ultimoBackup: agora.toISOString() });
-  salvar();
-  desenhar();
-  avisar('Backup exportado');
+  const salvou = mudar(() => Object.assign(estado, { semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE, ultimoBackup: agora.toISOString() }));
+  avisar(salvou ? 'Backup exportado' : 'Backup exportado, mas não foi possível anotar a data neste navegador');
 }
 
 const resumo = (m, i, t) => `${m} ${m === 1 ? 'missão concluída' : 'missões concluídas'}, ${i} ${i === 1 ? 'iniciada' : 'iniciadas'} e ${t} ${t === 1 ? 'troféu' : 'troféus'}`;
@@ -567,19 +628,24 @@ async function importar(arquivo) {
     avisar(e.message);
     return;
   }
-  trofeusGarantidos(trofeus, new Set(novo.missoes), new Set(novo.trofeus)).forEach((t) => novo.trofeus.push(t.n));
-  if (novo.semIniciadas) novo.iniciadas = iniciamSozinhas(missoes, null, new Set(novo.missoes)).map((m) => m.n);
+  if (novo.antigo) {
+    const feitas = new Set(novo.missoes);
+    trofeusGarantidos(trofeus, feitas, new Set(novo.trofeus)).forEach((t) => novo.trofeus.push(t.n));
+    novo.sozinhas = iniciamSozinhas(missoes, null, feitas).map((m) => m.n);
+    novo.iniciadas = novo.sozinhas;
+  }
   const seguir = await confirmar({
     titulo: 'Substituir o progresso?',
     corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.iniciadas.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.iniciadas.size, estado.trofeus.size)}.</p>`,
     sim: 'Substituir', perigo: estado.missoes.size + estado.iniciadas.size + estado.trofeus.size > 0,
   });
-  if (!seguir) return;
-  const antes = { ...estado };
-  Object.assign(estado, { missoes: new Set(novo.missoes), iniciadas: new Set(novo.iniciadas), trofeus: new Set(novo.trofeus), semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE });
-  if (!salvar()) return;
-  desenhar();
-  avisar('Backup importado', () => { Object.assign(estado, antes); salvar(); desenhar(); });
+  if (!seguir || sincronizar()) return;
+  const anterior = estado;
+  const salvou = mudar(() => Object.assign(estado, {
+    missoes: new Set(novo.missoes), iniciadas: new Set(novo.iniciadas), sozinhas: new Set(novo.sozinhas), trofeus: new Set(novo.trofeus),
+    semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE,
+  }));
+  if (salvou) avisar('Backup importado', () => mudar(() => Object.assign(estado, copiar(anterior))));
 }
 
 const ACOES = {
@@ -606,17 +672,34 @@ const ACOES = {
   },
   exportar,
   importar: () => $('#arquivo').click(),
-  adiar: () => {
-    estado.lembrarEm = estado.semBackup + MARCACOES_ATE_LEMBRETE;
-    salvar();
-    desenhar();
-  },
+  adiar: () => mudar(() => { estado.lembrarEm = estado.semBackup + MARCACOES_ATE_LEMBRETE; }),
 };
+
+// Quando uma folha abre, fecha ou troca de conteúdo, o segundo toque de um toque duplo cairia no que passou a estar
+// naquele ponto. Só ele é ignorado: toques em outro lugar e o teclado (detail 0) seguem normais.
+document.addEventListener('click', (e) => {
+  if (!e.detail) return;
+  const folhas = JSON.stringify([[...document.querySelectorAll('dialog[open]')].map((d) => d.id), aberto]);
+  const a = toqueAnterior;
+  if (a && a.folhas !== folhas && e.timeStamp - a.quando < TOQUE_DUPLO_MS
+    && Math.hypot(e.clientX - a.x, e.clientY - a.y) < TOQUE_DUPLO_PX) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  toqueAnterior = { folhas, quando: e.timeStamp, x: e.clientX, y: e.clientY };
+}, true);
 
 document.addEventListener('click', (e) => {
   const alvo = e.target.closest('[data-acao]');
-  if (alvo) ACOES[alvo.dataset.acao]?.(alvo.dataset);
-  else if (e.target.matches('dialog')) {
+  if (alvo) {
+    const { acao, n } = alvo.dataset;
+    const marcado = () => (acao === 'marcar-trofeu' ? estado.trofeus.has(+n) : progressoDe(+n));
+    const visto = marcado();
+    // Se outra aba mudou justamente este item, o toque valia para o que estava na tela antes.
+    if (sincronizar() && marcado() !== visto) return;
+    ACOES[acao]?.(alvo.dataset);
+  } else if (e.target.matches('dialog')) {
     // Toque fora da folha. Conferir a posição evita fechar ao tocar na margem interna.
     const r = e.target.getBoundingClientRect();
     if (e.clientY < r.top || e.clientX < r.left || e.clientX > r.right) e.target.close();
@@ -636,8 +719,8 @@ document.addEventListener('change', (e) => {
     desenhar();
     $(`[data-filtro="${filtro}"][data-campo="${campo}"]`)?.focus({ preventScroll: true });
   } else if (e.target.id === 'spoilers') {
-    estado.ocultarSpoilers = e.target.checked;
-    salvar();
+    const ocultar = e.target.checked;
+    mudar(() => { estado.ocultarSpoilers = ocultar; });
   } else if (e.target.id === 'arquivo' && e.target.files[0]) {
     importar(e.target.files[0]);
     e.target.value = '';
@@ -657,6 +740,11 @@ window.addEventListener('hashchange', () => {
   $('#tela').focus({ preventScroll: true });
 });
 
+// Outra aba gravou, ou esta voltou do segundo plano ou do cache de navegação, onde não recebe o evento.
+window.addEventListener('storage', sincronizar);
+window.addEventListener('pageshow', sincronizar);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizar(); });
+
 /* ---------- Início ---------- */
 
 async function iniciar() {
@@ -672,8 +760,7 @@ async function iniciar() {
     return;
   }
   porNumero = new Map(missoes.map((m) => [m.n, m]));
-  aplicarAutomaticosAntigos();
-  desenhar();
+  abrirProgresso();
 }
 
 iniciar();

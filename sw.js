@@ -1,4 +1,4 @@
-// Rede primeiro, para o guia estar sempre atualizado; cache quando não há conexão.
+// Rede primeiro, para o guia estar sempre atualizado; cache quando não há conexão ou o servidor falha.
 const PREFIXO = 'kcd2-missoes-';
 const CACHE = `${PREFIXO}v1`;
 const ARQUIVOS = [
@@ -35,10 +35,10 @@ self.addEventListener('fetch', (e) => {
   e.respondWith((async () => {
     const limite = new Promise((_, falha) => { setTimeout(falha, ESPERA_MS); });
     try {
-      return await Promise.race([rede, limite]);
-    } catch {
-      const c = await caches.open(CACHE);
-      return (await c.match(chave)) ?? rede;
-    }
+      const r = await Promise.race([rede, limite]);
+      if (r.ok) return r;
+    } catch { /* sem conexão, ou lenta demais */ }
+    const c = await caches.open(CACHE);
+    return (await c.match(chave)) ?? rede;
   })());
 });
