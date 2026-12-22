@@ -1,4 +1,4 @@
-import { STATUS, HISTORIA_CONCLUIDA, calcularStatus, principalAtual, perdidasAoConcluir, trofeusGarantidos, lerBackup } from './logica.js';
+import { STATUS, HISTORIA_CONCLUIDA, calcularStatus, principalAtual, perdidasAoConcluir, perdidasAoIniciar, iniciamSozinhas, trofeusGarantidos, lerBackup } from './logica.js';
 
 const CHAVE = 'kcd2-missoes:progresso';
 const MARCACOES_ATE_LEMBRETE = 15;
@@ -14,6 +14,7 @@ let porNumero = new Map();
 let status = new Map();
 let avisoTimer;
 let avisoVisivel = false;
+let ultimoAvanco = -Infinity;
 let aberto = null; // { tipo: 'missao' | 'trofeu', n, revelado }
 let origem = null; // de onde a folha foi aberta, para devolver o foco
 
@@ -38,6 +39,7 @@ function carregar() {
     ultimoBackup: salvo.ultimoBackup ?? null,
     ocultarSpoilers: salvo.ocultarSpoilers ?? false,
     autoAplicado: salvo.autoAplicado ?? false,
+    inicioAplicado: salvo.inicioAplicado ?? false,
   };
 }
 
@@ -66,8 +68,6 @@ const risco = (m) => (RISCO.includes(m.aviso) ? RISCO.indexOf(m.aviso) : RISCO.l
 const porRisco = (a, b) => risco(a) - risco(b);
 const contar = (k) => `${k} ${k === 1 ? 'missão' : 'missões'}`;
 
-// Missões que precisam terminar antes de n começar. As que só abrem durante n ficam de fora.
-const perdidasAoIniciar = (n) => perdidasAoConcluir(missoes, estado.missoes, n).filter((m) => m.abre !== m.prazo);
 const prioridade = (m) => m.prioridade?.replace(/^\S+\s/, '');
 
 const marca = (tipo, n, marcado, nome) =>
@@ -138,17 +138,17 @@ function telaAgora() {
   const andamento = missoes.filter((x) => estado.iniciadas.has(x.n) && x.n !== n);
   const base = trofeus.filter((t) => t.conteudo === 'Jogo base');
 
-  const aoIniciar = m && progressoDe(n) === 'pendente' ? perdidasAoIniciar(n).length : 0;
+  const aoIniciar = m && progressoDe(n) === 'pendente' ? perdidasAoIniciar(missoes, estado.missoes, n).length : 0;
   const aoConcluir = m ? perdidasAoConcluir(missoes, estado.missoes, n).length : 0;
   const alerta = aoIniciar || aoConcluir;
 
   const topo = m
-    ? `<p class="s-atual">Missão principal #${m.n}</p>
+    ? `<p class="s-atual">Missão principal #${m.n} · ${PROGRESSO[progressoDe(n)]}</p>
        <h1>${esc(m.pt)}</h1><p class="fraco">${esc(m.en)}</p>
        <p class="como">${esc(m.sinopse)}</p>
        ${alerta ? `<p class="como s-urgente">${contar(alerta)} ${alerta === 1 ? 'se perde' : 'se perdem'} ao ${aoIniciar ? 'iniciar' : 'concluir'} esta.</p>` : ''}
-       ${controleProgresso(m.n)}
-       <button class="link" data-acao="abrir-missao" data-n="${m.n}">Ver como começar e notas</button>`
+       <div class="botoes"><button class="botao forte" data-acao="avancar-principal" data-n="${m.n}">${progressoDe(n) === 'pendente' ? 'Iniciar' : 'Concluir'}</button>
+       <button class="botao" data-acao="abrir-missao" data-n="${m.n}">Ver notas</button></div>`
     : `<h1>História concluída</h1><p class="fraco">Ainda dá para fazer o que está disponível abaixo.</p>`;
 
   const secao = (chave, titulo, texto) => {
@@ -448,7 +448,7 @@ async function definirProgresso(n, novo) {
   if (antes === novo) return;
 
   const iniciando = novo === 'iniciada' && antes === 'pendente';
-  const perde = iniciando ? perdidasAoIniciar(n)
+  const perde = iniciando ? perdidasAoIniciar(missoes, estado.missoes, n)
     : novo === 'concluida' ? perdidasAoConcluir(missoes, estado.missoes, n) : [];
   if (perde.length) {
     // As que você já começou vêm primeiro; depois, as mais fáceis de perder.
@@ -474,29 +474,49 @@ async function definirProgresso(n, novo) {
     : [];
   ganhos.forEach((t) => estado.trofeus.add(t.n));
   retirados.forEach((t) => estado.trofeus.delete(t.n));
+
+  // Mesma ideia para as missões que começam sozinhas.
+  const comecam = novo === 'concluida'
+    ? iniciamSozinhas(missoes, estado.missoes, new Set(estado.missoes).add(n)).filter((x) => !estado.iniciadas.has(x.n))
+    : [];
+  const recuam = antes === 'concluida'
+    ? missoes.filter((x) => x.inicia?.includes(n) && estado.iniciadas.has(x.n))
+    : [];
+  comecam.forEach((x) => estado.iniciadas.add(x.n));
+  recuam.forEach((x) => estado.iniciadas.delete(x.n));
+
   const soma = novo === 'concluida' ? 1 : 0;
   if (!gravarProgresso(n, novo, soma)) return;
 
   if (novo === 'concluida' && $('#detalhe').open) $('#detalhe').close();
   const texto = { pendente: 'voltou a pendente', iniciada: 'iniciada', concluida: 'concluída' }[novo];
   const sobreTrofeus = [textoTrofeus(ganhos, 'conquistado'), textoTrofeus(retirados, 'desmarcado')].filter(Boolean);
-  avisar([`${nomeMissao(m)} ${texto}`, ...sobreTrofeus].join('. '), () => {
+  const sobreMissoes = [textoIniciadas(comecam), recuam.length && `Também ${recuam.length > 1 ? 'voltaram' : 'voltou'} a pendente: ${nomes(recuam)}`].filter(Boolean);
+  avisar([`${nomeMissao(m)} ${texto}`, ...sobreMissoes, ...sobreTrofeus].join('. '), () => {
+    comecam.forEach((x) => estado.iniciadas.delete(x.n));
+    recuam.forEach((x) => estado.iniciadas.add(x.n));
     ganhos.forEach((t) => estado.trofeus.delete(t.n));
     retirados.forEach((t) => estado.trofeus.add(t.n));
     gravarProgresso(n, antes, -soma);
   });
 }
 
+const nomes = (lista) => lista.map(nomeMissao).join(', ');
+const textoIniciadas = (lista) => (lista.length ? `${lista.length > 1 ? 'Iniciadas' : 'Iniciada'}: ${nomes(lista)}` : '');
 const textoTrofeus = (lista, verbo) => (lista.length
   ? `${lista.length > 1 ? `Troféus ${verbo}s` : `Troféu ${verbo}`}: ${lista.map((t) => t.nome).join(', ')}` : '');
 
-// Uma única vez, para quem já tinha missões concluídas antes deste recurso.
+// Uma única vez cada, para quem já tinha missões concluídas antes destes recursos.
 function aplicarAutomaticosAntigos() {
-  if (estado.autoAplicado) return;
-  const ganhos = trofeusGarantidos(trofeus, estado.missoes, estado.trofeus);
+  if (estado.autoAplicado && estado.inicioAplicado) return;
+  const ganhos = estado.autoAplicado ? [] : trofeusGarantidos(trofeus, estado.missoes, estado.trofeus);
+  const comecam = estado.inicioAplicado ? []
+    : iniciamSozinhas(missoes, null, estado.missoes).filter((m) => !estado.iniciadas.has(m.n));
   ganhos.forEach((t) => estado.trofeus.add(t.n));
-  estado.autoAplicado = true;
-  if (salvar() && ganhos.length) avisar(textoTrofeus(ganhos, 'conquistado'));
+  comecam.forEach((m) => estado.iniciadas.add(m.n));
+  Object.assign(estado, { autoAplicado: true, inicioAplicado: true });
+  const texto = [textoIniciadas(comecam), textoTrofeus(ganhos, 'conquistado')].filter(Boolean).join('. ');
+  if (salvar() && texto && estado.missoes.size) avisar(texto);
 }
 
 function marcarTrofeu(n) {
@@ -548,6 +568,7 @@ async function importar(arquivo) {
     return;
   }
   trofeusGarantidos(trofeus, new Set(novo.missoes), new Set(novo.trofeus)).forEach((t) => novo.trofeus.push(t.n));
+  if (novo.semIniciadas) novo.iniciadas = iniciamSozinhas(missoes, null, new Set(novo.missoes)).map((m) => m.n);
   const seguir = await confirmar({
     titulo: 'Substituir o progresso?',
     corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.iniciadas.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.iniciadas.size, estado.trofeus.size)}.</p>`,
@@ -563,6 +584,12 @@ async function importar(arquivo) {
 
 const ACOES = {
   'marcar-missao': (d) => definirProgresso(+d.n, PROXIMO[progressoDe(+d.n)]),
+  'avancar-principal': (d) => {
+    // Depois de concluir, o botão da próxima aparece no mesmo lugar: um toque duplo não pode valer por dois.
+    if (performance.now() - ultimoAvanco < 700) return;
+    ultimoAvanco = performance.now();
+    definirProgresso(+d.n, PROXIMO[progressoDe(+d.n)]);
+  },
   definir: (d) => definirProgresso(+d.n, d.valor),
   'marcar-trofeu': (d) => marcarTrofeu(+d.n),
   'abrir-missao': (d) => abrir('missao', +d.n),

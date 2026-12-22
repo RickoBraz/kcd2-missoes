@@ -49,6 +49,29 @@ export function perdidasAoConcluir(missoes, feitas, n) {
   return missoes.filter((m) => depois.get(m.n) === 'perdida' && antes.get(m.n) !== 'perdida');
 }
 
+/** Das que se perdem com n, as que precisam terminar antes de n começar. As que só abrem durante n ficam de fora. */
+export function perdidasAoIniciar(missoes, feitas, n) {
+  return perdidasAoConcluir(missoes, feitas, n).filter((m) => m.abre !== m.prazo);
+}
+
+/**
+ * Missões que começam sozinhas (campo "inicia") quando as feitas passam de "antes" para "depois".
+ * Sem "antes", devolve todas as que já deveriam ter começado.
+ * Uma principal que faria perder outras missões não entra: quem joga decide quando iniciá-la.
+ */
+export function iniciamSozinhas(missoes, antes, depois) {
+  const prontas = (feitas) => {
+    const status = calcularStatus(missoes, feitas);
+    return new Set(missoes.filter((m) => {
+      if (!m.inicia || !m.inicia.every((n) => feitas.has(n))) return false;
+      if (m.tipo !== 'Principal') return !['feita', 'perdida'].includes(status.get(m.n));
+      return status.get(m.n) === 'atual' && !perdidasAoIniciar(missoes, feitas, m.n).length;
+    }));
+  };
+  const ja = antes ? prontas(antes) : new Set();
+  return [...prontas(depois)].filter((m) => !ja.has(m));
+}
+
 /** Troféus ainda não marcados que as missões feitas já garantem (campo "auto"). */
 export function trofeusGarantidos(trofeus, missoesFeitas, trofeusFeitos) {
   return trofeus.filter((t) =>
@@ -77,5 +100,6 @@ export function lerBackup(texto, missoes, trofeus) {
     missoes: concluidas,
     iniciadas: iniciadas.filter((n) => !concluidas.includes(n)),
     trofeus: conhecidos(dados.trofeus, trofeus),
+    semIniciadas: !Array.isArray(dados.iniciadas),
   };
 }
