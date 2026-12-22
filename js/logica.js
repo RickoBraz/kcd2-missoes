@@ -49,6 +49,12 @@ export function perdidasAoConcluir(missoes, feitas, n) {
   return missoes.filter((m) => depois.get(m.n) === 'perdida' && antes.get(m.n) !== 'perdida');
 }
 
+/** Troféus ainda não marcados que as missões feitas já garantem (campo "auto"). */
+export function trofeusGarantidos(trofeus, missoesFeitas, trofeusFeitos) {
+  return trofeus.filter((t) =>
+    t.auto && !trofeusFeitos.has(t.n) && t.auto.every((n) => missoesFeitas.has(n)));
+}
+
 /** Valida um arquivo de backup. Lança Error com mensagem para o usuário. */
 export function lerBackup(texto, missoes, trofeus) {
   let dados;

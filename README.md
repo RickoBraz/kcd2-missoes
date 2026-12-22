@@ -6,7 +6,7 @@ Funciona offline e guarda o progresso só no aparelho.
 ## Editar o guia
 
 - `dados/missoes.json`: uma missão por linha. `abre` é a principal em que ela fica disponível; `prazo` é a principal que não deve ser iniciada antes dela.
-- `dados/trofeus.json`: um troféu por linha. `missao` é o número da missão ligada a ele.
+- `dados/trofeus.json`: um troféu por linha. `missao` é o número da missão ligada a ele. `auto` lista as missões que, concluídas, marcam o troféu sozinhas.
 
 Não mude o campo `n` de um item que já existe: o progresso salvo usa esse número.
 

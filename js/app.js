@@ -1,4 +1,4 @@
-import { STATUS, HISTORIA_CONCLUIDA, calcularStatus, principalAtual, perdidasAoConcluir, lerBackup } from './logica.js';
+import { STATUS, HISTORIA_CONCLUIDA, calcularStatus, principalAtual, perdidasAoConcluir, trofeusGarantidos, lerBackup } from './logica.js';
 
 const CHAVE = 'kcd2-missoes:progresso';
 const MARCACOES_ATE_LEMBRETE = 15;
@@ -34,6 +34,7 @@ function carregar() {
     lembrarEm: salvo.lembrarEm ?? MARCACOES_ATE_LEMBRETE,
     ultimoBackup: salvo.ultimoBackup ?? null,
     ocultarSpoilers: salvo.ocultarSpoilers ?? false,
+    autoAplicado: salvo.autoAplicado ?? false,
   };
 }
 
@@ -285,7 +286,7 @@ function detalheTrofeu() {
   const m = porNumero.get(t.missao);
   const feito = estado.trofeus.has(t.n);
   const oculto = m && escondida(m) && !aberto.revelado;
-  return `<p class="ambar">${t.perdivel ? 'Troféu perdível' : 'Troféu'}</p>
+  return `<p class="ambar">${t.perdivel ? 'Troféu perdível' : 'Troféu'}${t.auto ? ' · marcado ao concluir a missão' : ''}</p>
     <h2 id="detalhe-titulo">${esc(t.nome)}</h2><p class="fraco">${esc(t.en)} · ${esc(t.conteudo)}</p>
     ${oculto ? '<p class="nota">A missão deste troféu está bloqueada, e os spoilers estão ocultos.</p>' : paragrafos(t.como)}
     ${m ? `<h3>Missão</h3>${lista([m], itemMissao)}` : ''}
@@ -346,10 +347,34 @@ async function marcarMissao(n) {
       if (!seguir) return;
     }
   }
+  if (estado.missoes.has(n)) {
+    // A missão não foi feita: os troféus que dependem dela também não.
+    trofeus.filter((t) => t.auto?.includes(n)).forEach((t) => estado.trofeus.delete(t.n));
+    alternar('missoes', n);
+    return;
+  }
+  const ganhos = trofeusGarantidos(trofeus, new Set(estado.missoes).add(n), estado.trofeus)
+    .filter((t) => t.auto.includes(n));
+  ganhos.forEach((t) => estado.trofeus.add(t.n));
   if (alternar('missoes', n)) {
     if ($('#detalhe').open) $('#detalhe').close();
-    avisar(`${nomeMissao(m)} concluída`, () => alternar('missoes', n));
+    avisar(`${nomeMissao(m)} concluída${ganhos.length ? `. ${textoGanhos(ganhos)}` : ''}`, () => {
+      ganhos.forEach((t) => estado.trofeus.delete(t.n));
+      alternar('missoes', n);
+    });
   }
+}
+
+const textoGanhos = (ganhos) =>
+  `${ganhos.length > 1 ? 'Troféus conquistados' : 'Troféu conquistado'}: ${ganhos.map((t) => t.nome).join(', ')}`;
+
+// Uma única vez, para quem já tinha missões concluídas antes deste recurso.
+function aplicarAutomaticosAntigos() {
+  if (estado.autoAplicado) return;
+  const ganhos = trofeusGarantidos(trofeus, estado.missoes, estado.trofeus);
+  ganhos.forEach((t) => estado.trofeus.add(t.n));
+  estado.autoAplicado = true;
+  if (salvar() && ganhos.length) avisar(textoGanhos(ganhos));
 }
 
 function marcarTrofeu(n) {
@@ -400,6 +425,7 @@ async function importar(arquivo) {
     avisar(e.message);
     return;
   }
+  trofeusGarantidos(trofeus, new Set(novo.missoes), new Set(novo.trofeus)).forEach((t) => novo.trofeus.push(t.n));
   const seguir = await confirmar({
     titulo: 'Substituir o progresso?',
     corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.trofeus.size)}.</p>`,
@@ -490,6 +516,7 @@ async function iniciar() {
     return;
   }
   porNumero = new Map(missoes.map((m) => [m.n, m]));
+  aplicarAutomaticosAntigos();
   desenhar();
 }
 
