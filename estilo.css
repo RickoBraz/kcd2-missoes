@@ -148,6 +148,7 @@ progress::-moz-progress-bar { background: var(--azul); }
 .folha dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: baseline; margin: 16px 0 0; }
 .folha dt { color: var(--fraco); }
 .folha dd { margin: 0; }
+.folha dd p + p { margin-top: 8px; }
 .folha .nota { margin-top: 12px; }
 .folha .botoes { position: sticky; bottom: calc(-20px - env(safe-area-inset-bottom)); margin: 20px -16px calc(-20px - env(safe-area-inset-bottom)); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--painel); border-top: 1px solid var(--linha); }
 .folha ul:not(.lista) { padding-left: 20px; }

@@ -157,21 +157,23 @@ function itemMissao(m) {
     </button></li>`;
 }
 
-function itemTrofeu(t) {
+/** Na folha da própria missão, mostra como conquistar em vez de repetir o nome e a situação dela. */
+function itemTrofeu(t, naMissao = false) {
   const feito = estado.trofeus.has(t.n);
   const m = porNumero.get(t.missao);
+  const onde = m ? `#${m.n} · ${esc(nomeMissao(m))}` : 'Sem missão específica';
   return `<li class="item ${feito ? 'feito' : ''}">
     ${marca('trofeu', t.n, feito, t.nome)}
     <button class="abrir" data-acao="abrir-trofeu" data-n="${t.n}">
       <strong>${esc(t.nome)}</strong>
-      <span>${m ? `#${m.n} · ${esc(nomeMissao(m))}` : 'Sem missão específica'}</span>
+      <span>${naMissao ? esc(t.como) : onde}</span>
       <span class="meta">${t.perdivel && !feito ? '<span class="ambar">Perdível</span>' : ''}<span>${esc(t.conteudo)}</span>
-      ${m && !feito ? `<span class="s-${status.get(m.n)}">Missão: ${STATUS[status.get(m.n)]}</span>` : ''}</span>
+      ${m && !feito && !naMissao ? `<span class="s-${status.get(m.n)}">Missão: ${STATUS[status.get(m.n)]}</span>` : ''}</span>
     </button></li>`;
 }
 
 const lista = (itens, fn, vazio) =>
-  itens.length ? `<ul class="lista">${itens.map(fn).join('')}</ul>` : `<p class="vazio">${vazio}</p>`;
+  itens.length ? `<ul class="lista">${itens.map((i) => fn(i)).join('')}</ul>` : `<p class="vazio">${vazio}</p>`;
 
 const barra = (rotulo, feito, total, classe = '') =>
   `<div class="${classe}"><p><span>${rotulo}</span><span>${feito} de ${total}</span></p>
@@ -181,9 +183,8 @@ const barra = (rotulo, feito, total, classe = '') =>
 const comAtalhos = (t) => esc(t).replace(/(?<!&)#(\d{1,3})\b/g, (tudo, n) =>
   porNumero.has(+n) ? `<button class="numero" data-acao="abrir-missao" data-n="${n}">#${n}</button>` : tudo);
 
-const paragrafos = (texto) => String(texto ?? '')
-  .replace(/\s*🏆\s*/gu, '\n🏆 ').split('\n').filter((l) => l.trim())
-  .map((l) => `<p class="nota">${comAtalhos(l.replace(/^▶\s*/, '').trim())}</p>`).join('');
+const paragrafos = (texto) => String(texto ?? '').split('\n').filter((l) => l.trim())
+  .map((l) => `<p>${comAtalhos(l.trim())}</p>`).join('');
 
 /* ---------- Telas ---------- */
 
@@ -204,7 +205,7 @@ function telaAgora() {
        <p class="como">${esc(m.sinopse)}</p>
        ${alerta ? `<p class="como s-urgente">${contar(alerta)} ${alerta === 1 ? 'se perde' : 'se perdem'} ao ${aoIniciar ? 'iniciar' : 'concluir'} esta.</p>` : ''}
        <div class="botoes"><button class="botao forte" data-acao="avancar-principal" data-n="${m.n}">${progressoDe(n) === 'pendente' ? 'Iniciar' : 'Concluir'}</button>
-       <button class="botao" data-acao="abrir-missao" data-n="${m.n}">Ver notas</button></div>`
+       <button class="botao" data-acao="abrir-missao" data-n="${m.n}">Ver detalhes</button></div>`
     : `<h1>História concluída</h1><p class="fraco">Ainda dá para fazer o que está disponível abaixo.</p>`;
 
   const secao = (chave, titulo, texto) => {
@@ -403,9 +404,9 @@ function detalheMissao() {
     ${controleProgresso(m.n)}
     <dl>${linhaDl('Número', `#${m.n} · ${esc(m.tipo)}`)}${linhaDl('Local', esc(m.local))}${linhaDl('Região', m.regiao === 'DLC' ? '' : esc(m.regiao))}
       ${linhaDl('Prioridade', esc(prioridade(m)))}${linhaDl('Aviso', m.aviso && `<span class="ambar">${esc(m.aviso)}</span>`)}
-      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${m.prazo ? linhaDl('Prazo', `Antes de ${m.abre === m.prazo ? 'concluir' : 'iniciar'} ${comAtalhos(`#${m.prazo}`)}`) : ''}</dl>
-    ${paragrafos(m.notas)}
-    ${ligados.length ? `<h3>Troféus desta missão</h3>${lista(ligados, itemTrofeu)}` : ''}
+      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${m.prazo ? linhaDl('Prazo', `Antes de ${m.abre === m.prazo ? 'concluir' : 'iniciar'} ${comAtalhos(`#${m.prazo}`)}`) : ''}
+      ${linhaDl('Como começar', comAtalhos(m.comecar))}${linhaDl('Notas', paragrafos(m.notas))}</dl>
+    ${ligados.length ? `<h3>Troféus desta missão</h3>${lista(ligados, (t) => itemTrofeu(t, true))}` : ''}
     <div class="botoes">${fechar}</div>`;
 }
 
@@ -416,7 +417,7 @@ function detalheTrofeu() {
   const oculto = m && escondida(m) && !aberto.revelado;
   return `<p class="ambar">${t.perdivel ? 'Troféu perdível' : 'Troféu'}${t.auto ? ' · marcado ao concluir a missão' : ''}</p>
     <h2 id="detalhe-titulo" tabindex="-1">${esc(t.nome)}</h2><p class="fraco">${esc(t.en)} · ${esc(t.conteudo)}</p>
-    ${oculto ? '<p class="nota">A missão deste troféu está bloqueada, e os spoilers estão ocultos.</p>' : paragrafos(t.como)}
+    ${oculto ? '<p class="nota">A missão deste troféu está bloqueada, e os spoilers estão ocultos.</p>' : `<div class="nota">${paragrafos(t.como)}</div>`}
     ${m ? `<h3>Missão</h3>${lista([m], itemMissao)}` : ''}
     <div class="botoes">${oculto ? '<button class="botao" data-acao="revelar">Mostrar mesmo assim</button>'
       : `<button class="botao ${feito ? '' : 'forte'}" data-acao="marcar-trofeu" data-n="${t.n}">${feito ? 'Desmarcar' : 'Conquistado'}</button>`}${fechar}</div>`;
