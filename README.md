@@ -1,0 +1,19 @@
+# Missões de KCD2
+
+Guia de missões e troféus de *Kingdom Come: Deliverance II* em português, feito para o celular.
+Funciona offline e guarda o progresso só no aparelho.
+
+## Editar o guia
+
+- `dados/missoes.json`: uma missão por linha. `abre` é a principal em que ela fica disponível; `prazo` é a principal que não deve ser iniciada antes dela.
+- `dados/trofeus.json`: um troféu por linha. `missao` é o número da missão ligada a ele.
+
+Não mude o campo `n` de um item que já existe: o progresso salvo usa esse número.
+
+## Publicar
+
+Em Settings > Pages, escolha "Deploy from a branch", a branch `main` e a pasta `/ (root)`.
+
+Se criar ou renomear arquivos, atualize a lista `ARQUIVOS` em `sw.js`.
+
+Projeto de fã, sem vínculo com a Warhorse Studios.

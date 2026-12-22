@@ -1,0 +1,71 @@
+// Regras de status, equivalentes às fórmulas da planilha original.
+// Nada aqui depende da página: recebe dados, devolve dados.
+
+export const HISTORIA_CONCLUIDA = 999;
+
+export const STATUS = {
+  atual: 'Atual',
+  urgente: 'Urgente',
+  fazerja: 'Fazer já',
+  disponivel: 'Disponível',
+  bloqueada: 'Bloqueada',
+  perdida: 'Perdida',
+  feita: 'Feita',
+};
+
+const principais = (missoes) =>
+  missoes.filter((m) => m.tipo === 'Principal').map((m) => m.n).sort((a, b) => a - b);
+
+/** Número da primeira missão principal ainda não feita. */
+export function principalAtual(missoes, feitas) {
+  return principais(missoes).find((n) => !feitas.has(n)) ?? HISTORIA_CONCLUIDA;
+}
+
+/** Calcula o status de todas as missões. Devolve Map(número -> chave de STATUS). */
+export function calcularStatus(missoes, feitas) {
+  const ordem = principais(missoes);
+  const atual = principalAtual(missoes, feitas);
+
+  const statusDe = (m) => {
+    if (feitas.has(m.n)) return 'feita';
+    if (m.tipo === 'Principal') return m.n === atual ? 'atual' : 'bloqueada';
+    if (atual < m.abre) return 'bloqueada';
+    if (m.prazo) {
+      if (atual > m.prazo) return 'perdida';
+      // Urgente: a principal atual é a última antes da que fecha o prazo.
+      const anterior = ordem.filter((n) => n < m.prazo).at(-1) ?? 0;
+      if (atual >= anterior) return 'urgente';
+    }
+    return m.prioridade?.includes('Fazer já') ? 'fazerja' : 'disponivel';
+  };
+
+  return new Map(missoes.map((m) => [m.n, statusDe(m)]));
+}
+
+/** Missões que passariam a "Perdida" se a missão n fosse concluída agora. */
+export function perdidasAoConcluir(missoes, feitas, n) {
+  const antes = calcularStatus(missoes, feitas);
+  const depois = calcularStatus(missoes, new Set(feitas).add(n));
+  return missoes.filter((m) => depois.get(m.n) === 'perdida' && antes.get(m.n) !== 'perdida');
+}
+
+/** Valida um arquivo de backup. Lança Error com mensagem para o usuário. */
+export function lerBackup(texto, missoes, trofeus) {
+  let dados;
+  try {
+    dados = JSON.parse(texto);
+  } catch {
+    throw new Error('Este arquivo não é um backup válido.');
+  }
+  if (dados?.app !== 'kcd2-missoes' || !Array.isArray(dados.missoes) || !Array.isArray(dados.trofeus)) {
+    throw new Error('Este arquivo não é um backup deste app.');
+  }
+  const conhecidos = (lista, itens) => {
+    const validos = new Set(itens.map((i) => i.n));
+    return [...new Set(lista)].filter((n) => validos.has(n));
+  };
+  return {
+    missoes: conhecidos(dados.missoes, missoes),
+    trofeus: conhecidos(dados.trofeus, trofeus),
+  };
+}
