@@ -10,7 +10,7 @@
   --ambar: #f2bd5c;
   --verde: #86cf9b;
   --titulo: "Palatino Linotype", Palatino, "Book Antiqua", "Noto Serif", Georgia, serif;
-  --altura-abas: calc(60px + env(safe-area-inset-bottom));
+  --altura-abas: calc(3.75rem + env(safe-area-inset-bottom));
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -19,7 +19,7 @@ body {
   margin: 0;
   background: var(--fundo);
   color: var(--texto);
-  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 1rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   overflow-wrap: break-word;
 }
 button, input, select { font: inherit; color: inherit; }
@@ -30,7 +30,7 @@ main {
   margin: 0 auto;
   padding: calc(16px + env(safe-area-inset-top)) 16px calc(var(--altura-abas) + 24px);
 }
-main:focus { outline: none; }
+[tabindex="-1"]:focus { outline: none; }
 h1, h2, h3, p { margin: 0; }
 h1, h2 { font-family: var(--titulo); font-weight: 600; line-height: 1.2; text-wrap: balance; }
 h1 { font-size: 1.75rem; }
@@ -67,6 +67,14 @@ h2 { font-size: 1.25rem; }
 .link { min-height: 48px; padding: 0; border: 0; background: none; color: var(--azul); font-weight: 600; text-align: left; }
 .numero { padding: 4px 2px; border: 0; background: none; color: var(--azul); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
+/* Pendente / Iniciada / Concluída */
+.s-iniciada, .abrir .meta .s-iniciada { color: var(--azul); font-weight: 600; }
+.etapas { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(5.4em, 30%), 1fr)); gap: 4px; margin-top: 16px; padding: 4px; border: 1px solid var(--linha); border-radius: 12px; }
+.etapas button { min-height: 44px; padding: 0 4px; border: 0; border-radius: 8px; background: none; color: var(--fraco); font-weight: 600; }
+.etapas button[aria-pressed="true"] { background: var(--texto); color: #131722; }
+.etapas button[data-valor="iniciada"][aria-pressed="true"] { background: var(--azul); }
+.etapas button[data-valor="concluida"][aria-pressed="true"] { background: var(--verde); }
+
 /* Tela Agora */
 .atual { padding: 4px 0 20px; }
 .atual .fraco { margin-top: 4px; }
@@ -98,6 +106,10 @@ progress::-moz-progress-bar { background: var(--azul); }
   border-color: var(--verde); background-color: var(--verde);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23101522' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l5 5 9-11'/%3E%3C/svg%3E");
 }
+.marca[aria-checked="mixed"]::before {
+  border-color: var(--azul);
+  background: linear-gradient(var(--azul), var(--azul)) center / 14px 14px no-repeat;
+}
 .abrir { flex: 1; min-width: 0; padding: 12px 0; border: 0; background: none; text-align: left; }
 .abrir strong { display: block; font-weight: 600; }
 .abrir span { display: block; color: var(--fraco); font-size: .875rem; }
@@ -106,8 +118,10 @@ progress::-moz-progress-bar { background: var(--azul); }
 .feito .abrir strong { color: var(--fraco); }
 .abrir .meta .s-atual, .s-atual { color: var(--azul); }
 .abrir .meta .s-urgente, .s-urgente, .abrir .meta .s-fazerja, .s-fazerja { color: var(--vermelho); }
-.abrir .meta .s-disponivel, .s-disponivel, .abrir .meta .s-feita, .s-feita { color: var(--verde); }
-.abrir .meta .s-perdida, .s-perdida, .abrir .meta .ambar, .ambar { color: var(--ambar); }
+.abrir .meta .s-disponivel, .s-disponivel { color: var(--texto); }
+.abrir .meta .s-feita, .s-feita { color: var(--verde); }
+.abrir .meta .s-perdida, .s-perdida { color: var(--fraco); }
+.abrir .meta .ambar, .ambar { color: var(--ambar); }
 
 /* Filtros */
 .busca { position: sticky; top: 0; z-index: 2; margin: 0 -16px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px; background: var(--fundo); }
@@ -122,6 +136,7 @@ progress::-moz-progress-bar { background: var(--azul); }
 .contagem { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; color: var(--fraco); font-size: .9rem; }
 
 /* Folhas (detalhe e confirmação) */
+#detalhe-corpo { display: contents; }
 .folha {
   width: 100%; max-width: 680px; max-height: 88dvh; margin: auto auto 0; padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
   overflow-y: auto; overscroll-behavior: contain;

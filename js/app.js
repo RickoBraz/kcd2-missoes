@@ -13,7 +13,9 @@ let trofeus = [];
 let porNumero = new Map();
 let status = new Map();
 let avisoTimer;
+let avisoVisivel = false;
 let aberto = null; // { tipo: 'missao' | 'trofeu', n, revelado }
+let origem = null; // de onde a folha foi aberta, para devolver o foco
 
 const filtroMissoes = { busca: '', status: '', tipo: '', regiao: '', aviso: '' };
 const filtroTrofeus = { situacao: 'pendentes', conteudo: 'Jogo base' };
@@ -28,7 +30,8 @@ function carregar() {
     salvo = JSON.parse(localStorage.getItem(CHAVE)) ?? {};
   } catch { /* sem dados ou dados ilegíveis: começa vazio */ }
   return {
-    missoes: new Set(salvo.missoes),
+    missoes: new Set(salvo.missoes), // concluídas
+    iniciadas: new Set(salvo.iniciadas),
     trofeus: new Set(salvo.trofeus),
     semBackup: salvo.semBackup ?? 0,
     lembrarEm: salvo.lembrarEm ?? MARCACOES_ATE_LEMBRETE,
@@ -41,7 +44,7 @@ function carregar() {
 function salvar() {
   try {
     localStorage.setItem(CHAVE, JSON.stringify({
-      ...estado, missoes: [...estado.missoes], trofeus: [...estado.trofeus],
+      ...estado, missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], trofeus: [...estado.trofeus],
     }));
     return true;
   } catch {
@@ -52,18 +55,36 @@ function salvar() {
 
 /* ---------- Peças de tela ---------- */
 
-const escondida = (m) => estado.ocultarSpoilers && status.get(m.n) === 'bloqueada';
+const escondida = (m) => estado.ocultarSpoilers && status.get(m.n) === 'bloqueada' && !estado.iniciadas.has(m.n);
 const nomeMissao = (m) => (escondida(m) ? `Missão #${m.n}` : m.pt);
 const pendentesDa = (n) => trofeus.filter((t) => t.missao === n && !estado.trofeus.has(t.n));
+const PROGRESSO = { pendente: 'Pendente', iniciada: 'Iniciada', concluida: 'Concluída' };
+const ARIA = { pendente: 'false', iniciada: 'mixed', concluida: 'true' };
+const progressoDe = (n) => (estado.missoes.has(n) ? 'concluida' : estado.iniciadas.has(n) ? 'iniciada' : 'pendente');
+const RISCO = ['Muito perdível', 'Perdível'];
+const risco = (m) => (RISCO.includes(m.aviso) ? RISCO.indexOf(m.aviso) : RISCO.length);
+const porRisco = (a, b) => risco(a) - risco(b);
+const contar = (k) => `${k} ${k === 1 ? 'missão' : 'missões'}`;
+
+// Missões que precisam terminar antes de n começar. As que só abrem durante n ficam de fora.
+const perdidasAoIniciar = (n) => perdidasAoConcluir(missoes, estado.missoes, n).filter((m) => m.abre !== m.prazo);
 const prioridade = (m) => m.prioridade?.replace(/^\S+\s/, '');
 
-const marca = (tipo, n, feito, nome) =>
-  `<button class="marca" role="checkbox" aria-checked="${feito}" aria-label="${esc(nome)}" data-acao="marcar-${tipo}" data-n="${n}"></button>`;
+const marca = (tipo, n, marcado, nome) =>
+  `<button class="marca" role="checkbox" aria-checked="${marcado}" aria-label="${esc(nome)}" data-acao="marcar-${tipo}" data-n="${n}"></button>`;
+
+const controleProgresso = (n) => `<div class="etapas" role="group" aria-label="Progresso da missão">${
+  Object.entries(PROGRESSO).map(([k, r]) =>
+    `<button data-acao="definir" data-n="${n}" data-valor="${k}" aria-pressed="${progressoDe(n) === k}">${r}</button>`).join('')}</div>`;
 
 function itemMissao(m) {
   const s = status.get(m.n);
   const oculta = escondida(m);
-  const meta = [`<span class="s-${s}">${STATUS[s]}</span>`];
+  const progresso = progressoDe(m.n);
+  const meta = [];
+  if (progresso === 'iniciada') meta.push('<span class="s-iniciada">Iniciada</span>');
+  // Em missão iniciada, só interessa o status que traz um alerta.
+  if (progresso !== 'iniciada' || !['disponivel', 'bloqueada'].includes(s)) meta.push(`<span class="s-${s}">${STATUS[s]}</span>`);
   if (!oculta) {
     if (m.aviso && s !== 'feita') meta.push(`<span class="ambar">${esc(m.aviso)}</span>`);
     if (m.prazo && s !== 'feita') meta.push(`<span>Até #${m.prazo}</span>`);
@@ -71,7 +92,7 @@ function itemMissao(m) {
     if (nt) meta.push(`<span class="ambar">${nt} ${nt > 1 ? 'troféus' : 'troféu'}</span>`);
   }
   return `<li class="item ${s === 'feita' ? 'feito' : ''}">
-    ${marca('missao', m.n, s === 'feita', nomeMissao(m))}
+    ${marca('missao', m.n, ARIA[progresso], nomeMissao(m))}
     <button class="abrir" data-acao="abrir-missao" data-n="${m.n}">
       <strong>${esc(nomeMissao(m))}</strong>
       ${oculta ? '' : `<span>#${m.n} · ${esc(m.local)}</span>`}
@@ -107,7 +128,6 @@ const paragrafos = (texto) => String(texto ?? '')
   .replace(/\s*🏆\s*/gu, '\n🏆 ').split('\n').filter((l) => l.trim())
   .map((l) => `<p class="nota">${comAtalhos(l.replace(/^▶\s*/, '').trim())}</p>`).join('');
 
-const comoComecar = (m) => (m.notas ?? '').split('\n')[0].replace(/^▶\s*Como começar:\s*/, '').replace(/^./, (c) => c.toUpperCase());
 
 /* ---------- Telas ---------- */
 
@@ -115,23 +135,29 @@ function telaAgora() {
   const n = principalAtual(missoes, estado.missoes);
   const m = porNumero.get(n);
   const com = (s) => missoes.filter((x) => status.get(x.n) === s);
+  const andamento = missoes.filter((x) => estado.iniciadas.has(x.n) && x.n !== n);
   const base = trofeus.filter((t) => t.conteudo === 'Jogo base');
+
+  const aoIniciar = m && progressoDe(n) === 'pendente' ? perdidasAoIniciar(n).length : 0;
+  const aoConcluir = m ? perdidasAoConcluir(missoes, estado.missoes, n).length : 0;
+  const alerta = aoIniciar || aoConcluir;
 
   const topo = m
     ? `<p class="s-atual">Missão principal #${m.n}</p>
        <h1>${esc(m.pt)}</h1><p class="fraco">${esc(m.en)}</p>
-       <p class="como">${comAtalhos(comoComecar(m))}</p>
-       <div class="botoes"><button class="botao forte" data-acao="marcar-missao" data-n="${m.n}">Concluir</button>
-       <button class="botao" data-acao="abrir-missao" data-n="${m.n}">Ver notas</button></div>`
+       <p class="como">${esc(m.sinopse)}</p>
+       ${alerta ? `<p class="como s-urgente">${contar(alerta)} ${alerta === 1 ? 'se perde' : 'se perdem'} ao ${aoIniciar ? 'iniciar' : 'concluir'} esta.</p>` : ''}
+       ${controleProgresso(m.n)}
+       <button class="link" data-acao="abrir-missao" data-n="${m.n}">Ver como começar e notas</button>`
     : `<h1>História concluída</h1><p class="fraco">Ainda dá para fazer o que está disponível abaixo.</p>`;
 
   const secao = (chave, titulo, texto) => {
-    const itens = com(chave);
+    const itens = (chave === 'iniciada' ? andamento : com(chave).filter((x) => !estado.iniciadas.has(x.n))).sort(porRisco);
     if (!itens.length) return '';
-    const resto = itens.length > LIMITE_AGORA;
+    const resto = chave !== 'iniciada' && itens.length > LIMITE_AGORA;
     return `<section class="secao"><h2>${titulo} (${itens.length})</h2><p class="fraco">${texto}</p>
-      ${lista(itens.slice(0, LIMITE_AGORA), itemMissao)}
-      ${resto ? `<button class="link" data-acao="ver-status" data-status="${chave}">Ver todas as ${itens.length}</button>` : ''}</section>`;
+      ${lista(resto ? itens.slice(0, LIMITE_AGORA) : itens, itemMissao)}
+      ${resto ? `<button class="link" data-acao="ver-status" data-status="${chave}">Ver todas</button>` : ''}</section>`;
   };
 
   const perdidas = com('perdida').length;
@@ -139,6 +165,7 @@ function telaAgora() {
     <div class="progresso">${barra('Missões', estado.missoes.size, missoes.length)}
       ${barra('Platina', base.filter((t) => estado.trofeus.has(t.n)).length, base.length, 'trofeus-cor')}</div>
     ${lembrete()}
+    ${secao('iniciada', 'Em andamento', 'Missões que você já começou.')}
     ${secao('urgente', 'Urgente', 'O prazo está acabando. Faça antes de avançar na história.')}
     ${secao('fazerja', 'Fazer já', 'Fáceis de perder. Melhor não deixar para depois.')}
     ${secao('disponivel', 'Disponíveis', 'Podem esperar um pouco.')}
@@ -152,20 +179,24 @@ function lembrete() {
     <button class="botao" data-acao="adiar">Agora não</button></div></div>`;
 }
 
-const opcoes = (pares, atual) => pares.map(([v, r]) =>
-  `<option value="${esc(v)}" ${v === atual ? 'selected' : ''}>${esc(r)}</option>`).join('');
+// Cada par é [valor, rótulo]; { grupo, pares } vira um grupo com título.
+const opcoes = (pares, atual) => pares.map((p) => (p.grupo
+  ? `<optgroup label="${esc(p.grupo)}">${opcoes(p.pares, atual)}</optgroup>`
+  : `<option value="${esc(p[0])}" ${p[0] === atual ? 'selected' : ''}>${esc(p[1])}</option>`)).join('');
 const seletor = (grupo, campo, rotulo, pares, atual) =>
   `<label>${rotulo}<select data-filtro="${grupo}" data-campo="${campo}">${opcoes(pares, atual)}</select></label>`;
 const distintos = (itens, campo) => [...new Set(itens.map((i) => i[campo]).filter(Boolean))];
 
 function telaMissoes() {
   const f = filtroMissoes;
-  const conta = (s) => missoes.filter((m) => status.get(m.n) === s).length;
+  const opcao = ([k, r]) => [k, `${r} (${missoes.filter((m) => temStatus(m, k)).length})`];
   const pares = (campo, todas) => [['', todas], ...distintos(missoes, campo).map((v) => [v, v])];
   return `<h1>Missões</h1>
-    <div class="busca"><input type="search" id="busca" placeholder="Buscar por nome, número ou local" aria-label="Buscar missão" value="${esc(f.busca)}" autocomplete="off" enterkeyhint="search"></div>
+    <div class="busca"><input type="search" id="busca" placeholder="Buscar por nome, local ou história" aria-label="Buscar missão" value="${esc(f.busca)}" autocomplete="off" enterkeyhint="search"></div>
     <div class="filtros">
-      ${seletor('missoes', 'status', 'Status', [['', 'Todos'], ...Object.entries(STATUS).map(([k, r]) => [k, `${r} (${conta(k)})`])], f.status)}
+      ${seletor('missoes', 'status', 'Status', [['', 'Todos'],
+        { grupo: 'Meu progresso', pares: [['pendente', PROGRESSO.pendente], ['iniciada', PROGRESSO.iniciada], ['feita', STATUS.feita]].map(opcao) },
+        { grupo: 'Situação na história', pares: Object.entries(STATUS).filter(([k]) => k !== 'feita').map(opcao) }], f.status)}
       ${seletor('missoes', 'tipo', 'Tipo', pares('tipo', 'Todos'), f.tipo)}
       ${seletor('missoes', 'regiao', 'Região', pares('regiao', 'Todas'), f.regiao)}
       ${seletor('missoes', 'aviso', 'Aviso', pares('aviso', 'Todos'), f.aviso)}
@@ -173,18 +204,21 @@ function telaMissoes() {
     <div id="resultado">${resultadoMissoes()}</div>`;
 }
 
+// "pendente" e "iniciada" vêm do que você marcou; os demais, do ponto da história.
+const temStatus = (m, s) => (s === 'pendente' || s === 'iniciada' ? progressoDe(m.n) === s : status.get(m.n) === s);
+
 function resultadoMissoes() {
   const f = filtroMissoes;
   const termo = semAcento(f.busca.trim()).replace(/^#/, '');
   const itens = missoes.filter((m) => {
-    if (f.status && status.get(m.n) !== f.status) return false;
+    if (f.status && !temStatus(m, f.status)) return false;
     if (['tipo', 'regiao', 'aviso'].some((c) => f[c] && m[c] !== f[c])) return false;
     if (!termo) return true;
     if (/^\d+$/.test(termo)) return String(m.n) === termo;
-    return !escondida(m) && semAcento(`${m.pt} ${m.en} ${m.local}`).includes(termo);
+    return !escondida(m) && semAcento(`${m.pt} ${m.en} ${m.local} ${m.sinopse}`).includes(termo);
   });
   const filtrado = Object.values(f).some(Boolean);
-  return `<div class="contagem"><span role="status">${itens.length} ${itens.length === 1 ? 'missão' : 'missões'}</span>
+  return `<div class="contagem"><span role="status">${contar(itens.length)}</span>
     ${filtrado ? '<button class="link" data-acao="limpar">Limpar filtros</button>' : ''}</div>
     ${lista(itens, itemMissao, 'Nenhuma missão com esses filtros.')}`;
 }
@@ -224,7 +258,7 @@ function telaAjustes() {
       <label class="opcao"><span>Ocultar missões bloqueadas<small>Mostra só o número até a missão abrir.</small></span>
       <input type="checkbox" id="spoilers" ${estado.ocultarSpoilers ? 'checked' : ''}></label></section>
     <section class="secao"><h2>Sobre os textos</h2>
-      <p>Nomes com ≈ são tradução livre. O prazo é o número da missão principal que você só deve iniciar depois de terminar a secundária.</p>
+      <p>Nomes com ≈ são tradução livre. O prazo é o número da missão principal que você só deve iniciar depois de terminar a secundária. Algumas só existem durante uma principal; nesse caso, termine antes de concluí-la.</p>
       <p class="fraco">Guia de fã, sem vínculo com a Warhorse Studios.</p></section>`;
 }
 
@@ -233,8 +267,7 @@ const telaAtiva = () => (TELAS[location.hash.slice(1)] ? location.hash.slice(1) 
 
 function desenhar() {
   status = calcularStatus(missoes, estado.missoes);
-  const foco = document.activeElement?.closest?.('[data-acao][data-n]');
-  const area = foco?.closest('#detalhe') ? '#detalhe' : '#tela';
+  const foco = descreverFoco();
   const tela = telaAtiva();
   $('#tela').innerHTML = TELAS[tela]();
   document.querySelectorAll('.abas a').forEach((a) => {
@@ -242,21 +275,57 @@ function desenhar() {
     else a.removeAttribute('aria-current');
   });
   if (aberto && $('#detalhe').open) desenharDetalhe();
-  if (foco) $(`${area} [data-acao="${foco.dataset.acao}"][data-n="${foco.dataset.n}"]`)?.focus({ preventScroll: true });
+  if (foco) devolverFoco(foco);
 }
+
+/* ---------- Foco ---------- */
+// A tela é redesenhada a cada mudança. Sem isto, teclado e leitor de tela voltariam ao início.
+
+function descreverFoco() {
+  const el = document.activeElement?.closest?.('[data-acao]');
+  if (!el || el.closest('#aviso')) return null;
+  const { acao, n, valor } = el.dataset;
+  return {
+    area: el.closest('#detalhe') ? '#detalhe' : '#tela',
+    seletor: `[data-acao="${acao}"]${n ? `[data-n="${n}"]` : ''}${valor ? `[data-valor="${valor}"]` : ''}`,
+    acao,
+    posicao: [...document.querySelectorAll('#tela .item')].indexOf(el.closest('.item')),
+  };
+}
+
+function devolverFoco(foco) {
+  const naFolha = $('#detalhe').open;
+  const onde = foco?.area === '#detalhe' && !naFolha ? origem : foco;
+  let alvo = onde && $(`${onde.area} ${onde.seletor}`);
+  if (!alvo && onde?.area === '#tela' && onde.posicao >= 0) {
+    // O item saiu da lista: vai para o que ocupou o lugar dele.
+    const itens = document.querySelectorAll('#tela .item');
+    alvo = itens[Math.min(onde.posicao, itens.length - 1)]?.querySelector(`[data-acao="${onde.acao}"]`);
+  }
+  (alvo ?? $(naFolha ? '#detalhe-titulo' : '#tela'))?.focus({ preventScroll: true });
+}
+
+// Logo depois de sumir, o elemento ainda consta como focado; por isso a checagem de visibilidade.
+const semFoco = () => {
+  const el = document.activeElement;
+  return !el || el === document.body || !el.checkVisibility();
+};
 
 /* ---------- Detalhe ---------- */
 
 function abrir(tipo, n, revelado = false) {
+  const d = $('#detalhe');
+  if (!d.open) origem = descreverFoco();
   aberto = { tipo, n, revelado };
   desenharDetalhe();
-  const d = $('#detalhe');
   if (!d.open) d.showModal();
+  ancorarAviso();
+  $('#detalhe-titulo').focus({ preventScroll: true });
   d.scrollTop = 0;
 }
 
 function desenharDetalhe() {
-  $('#detalhe').innerHTML = aberto.tipo === 'missao' ? detalheMissao() : detalheTrofeu();
+  $('#detalhe-corpo').innerHTML = aberto.tipo === 'missao' ? detalheMissao() : detalheTrofeu();
 }
 
 const linhaDl = (rotulo, valor) => (valor ? `<dt>${rotulo}</dt><dd>${valor}</dd>` : '');
@@ -266,19 +335,20 @@ function detalheMissao() {
   const m = porNumero.get(aberto.n);
   const s = status.get(m.n);
   if (escondida(m) && !aberto.revelado) {
-    return `<h2 id="detalhe-titulo">Missão #${m.n}</h2><p class="nota">Esta missão está bloqueada, e os spoilers estão ocultos.</p>
+    return `<h2 id="detalhe-titulo" tabindex="-1">Missão #${m.n}</h2><p class="nota">Esta missão está bloqueada, e os spoilers estão ocultos.</p>
       <div class="botoes"><button class="botao" data-acao="revelar">Mostrar mesmo assim</button>${fechar}</div>`;
   }
   const ligados = trofeus.filter((t) => t.missao === m.n);
-  const feita = s === 'feita';
   return `<p class="s-${s}">${STATUS[s]}</p>
-    <h2 id="detalhe-titulo">${esc(m.pt)}</h2><p class="fraco">${esc(m.en)}</p>
+    <h2 id="detalhe-titulo" tabindex="-1">${esc(m.pt)}</h2><p class="fraco">${esc(m.en)}</p>
+    <p class="nota">${esc(m.sinopse)}</p>
+    ${controleProgresso(m.n)}
     <dl>${linhaDl('Número', `#${m.n} · ${esc(m.tipo)}`)}${linhaDl('Local', esc(m.local))}${linhaDl('Região', m.regiao === 'DLC' ? '' : esc(m.regiao))}
       ${linhaDl('Prioridade', esc(prioridade(m)))}${linhaDl('Aviso', m.aviso && `<span class="ambar">${esc(m.aviso)}</span>`)}
-      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${m.prazo ? linhaDl('Prazo', `Antes de iniciar ${comAtalhos(`#${m.prazo}`)}`) : ''}</dl>
+      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${m.prazo ? linhaDl('Prazo', `Antes de ${m.abre === m.prazo ? 'concluir' : 'iniciar'} ${comAtalhos(`#${m.prazo}`)}`) : ''}</dl>
     ${paragrafos(m.notas)}
     ${ligados.length ? `<h3>Troféus desta missão</h3>${lista(ligados, itemTrofeu)}` : ''}
-    <div class="botoes"><button class="botao ${feita ? '' : 'forte'}" data-acao="marcar-missao" data-n="${m.n}">${feita ? 'Desmarcar' : 'Concluir'}</button>${fechar}</div>`;
+    <div class="botoes">${fechar}</div>`;
 }
 
 function detalheTrofeu() {
@@ -287,7 +357,7 @@ function detalheTrofeu() {
   const feito = estado.trofeus.has(t.n);
   const oculto = m && escondida(m) && !aberto.revelado;
   return `<p class="ambar">${t.perdivel ? 'Troféu perdível' : 'Troféu'}${t.auto ? ' · marcado ao concluir a missão' : ''}</p>
-    <h2 id="detalhe-titulo">${esc(t.nome)}</h2><p class="fraco">${esc(t.en)} · ${esc(t.conteudo)}</p>
+    <h2 id="detalhe-titulo" tabindex="-1">${esc(t.nome)}</h2><p class="fraco">${esc(t.en)} · ${esc(t.conteudo)}</p>
     ${oculto ? '<p class="nota">A missão deste troféu está bloqueada, e os spoilers estão ocultos.</p>' : paragrafos(t.como)}
     ${m ? `<h3>Missão</h3>${lista([m], itemMissao)}` : ''}
     <div class="botoes">${oculto ? '<button class="botao" data-acao="revelar">Mostrar mesmo assim</button>'
@@ -296,18 +366,41 @@ function detalheTrofeu() {
 
 /* ---------- Ações ---------- */
 
+// Com a folha aberta, o que está fora dela não recebe toque. Por isso o aviso muda de lugar.
+function ancorarAviso() {
+  const el = $('#aviso');
+  const lugar = $('#detalhe').open ? $('#detalhe') : document.body;
+  if (el.parentElement === lugar) return;
+  lugar.append(el);
+  if (avisoVisivel) el.showPopover();
+}
+
+function esconderAviso() {
+  clearTimeout(avisoTimer);
+  avisoVisivel = false;
+  $('#aviso').hidePopover();
+}
+
 function avisar(texto, desfazer) {
   const el = $('#aviso');
-  clearTimeout(avisoTimer);
-  el.innerHTML = `<span>${esc(texto)}</span>${desfazer ? '<button>Desfazer</button>' : ''}`;
-  if (desfazer) el.querySelector('button').onclick = () => { el.hidePopover(); desfazer(); };
-  // Popover fica na camada superior, por cima de um dialog aberto.
-  el.hidePopover();
+  const foco = descreverFoco();
+  esconderAviso();
+  ancorarAviso();
   el.showPopover();
-  avisoTimer = setTimeout(() => el.hidePopover(), 6000);
+  avisoVisivel = true;
+  el.innerHTML = `<span>${esc(texto)}</span>${desfazer ? '<button>Desfazer</button>' : ''}`;
+  if (desfazer) {
+    el.querySelector('button').onclick = () => {
+      esconderAviso();
+      desfazer();
+      if (semFoco()) devolverFoco(foco ?? origem);
+    };
+  }
+  avisoTimer = setTimeout(esconderAviso, 6000);
 }
 
 function confirmar({ titulo, corpo, sim, perigo }) {
+  esconderAviso();
   const d = $('#confirmar');
   d.innerHTML = `<h2 id="confirmar-titulo">${esc(titulo)}</h2>${corpo}
     <div class="botoes"><button class="botao" value="nao" autofocus>Cancelar</button>
@@ -323,50 +416,79 @@ function confirmar({ titulo, corpo, sim, perigo }) {
   });
 }
 
-function alternar(grupo, n) {
-  const set = estado[grupo];
-  const feito = !set.has(n);
-  if (feito) set.add(n); else set.delete(n);
-  estado.semBackup += 1;
+// "soma" conta para o lembrete de backup: 1 ao marcar algo, -1 ao desfazer.
+const somarAoLembrete = (soma) => { estado.semBackup = Math.max(0, estado.semBackup + soma); };
+
+function alternarTrofeu(n, soma) {
+  const set = estado.trofeus;
+  if (!set.delete(n)) set.add(n);
+  somarAoLembrete(soma);
   const salvou = salvar();
   desenhar();
-  return salvou && feito;
+  return salvou;
 }
 
-async function marcarMissao(n) {
+// Toque no quadradinho: pendente > iniciada > concluída > pendente.
+const PROXIMO = { pendente: 'iniciada', iniciada: 'concluida', concluida: 'pendente' };
+
+function gravarProgresso(n, novo, soma) {
+  estado.missoes.delete(n);
+  estado.iniciadas.delete(n);
+  if (novo === 'concluida') estado.missoes.add(n);
+  if (novo === 'iniciada') estado.iniciadas.add(n);
+  somarAoLembrete(soma);
+  const salvou = salvar();
+  desenhar();
+  return salvou;
+}
+
+async function definirProgresso(n, novo) {
   const m = porNumero.get(n);
-  if (!estado.missoes.has(n)) {
-    const perde = perdidasAoConcluir(missoes, estado.missoes, n);
-    if (perde.length) {
-      const seguir = await confirmar({
-        titulo: perde.length === 1 ? 'Você vai perder 1 missão' : `Você vai perder ${perde.length} missões`,
-        corpo: `<p class="nota">Ao concluir ${esc(m.pt)}, o prazo destas missões acaba:</p>
-          <ul>${perde.map((p) => `<li>#${p.n} ${esc(p.pt)}</li>`).join('')}</ul>`,
-        sim: 'Concluir mesmo assim', perigo: true,
-      });
-      if (!seguir) return;
-    }
-  }
-  if (estado.missoes.has(n)) {
-    // A missão não foi feita: os troféus que dependem dela também não.
-    trofeus.filter((t) => t.auto?.includes(n)).forEach((t) => estado.trofeus.delete(t.n));
-    alternar('missoes', n);
-    return;
-  }
-  const ganhos = trofeusGarantidos(trofeus, new Set(estado.missoes).add(n), estado.trofeus)
-    .filter((t) => t.auto.includes(n));
-  ganhos.forEach((t) => estado.trofeus.add(t.n));
-  if (alternar('missoes', n)) {
-    if ($('#detalhe').open) $('#detalhe').close();
-    avisar(`${nomeMissao(m)} concluída${ganhos.length ? `. ${textoGanhos(ganhos)}` : ''}`, () => {
-      ganhos.forEach((t) => estado.trofeus.delete(t.n));
-      alternar('missoes', n);
+  const antes = progressoDe(n);
+  if (antes === novo) return;
+
+  const iniciando = novo === 'iniciada' && antes === 'pendente';
+  const perde = iniciando ? perdidasAoIniciar(n)
+    : novo === 'concluida' ? perdidasAoConcluir(missoes, estado.missoes, n) : [];
+  if (perde.length) {
+    // As que você já começou vêm primeiro; depois, as mais fáceis de perder.
+    const comecada = (p) => estado.iniciadas.has(p.n);
+    perde.sort((a, b) => comecada(b) - comecada(a) || porRisco(a, b));
+    const extra = (p) => (comecada(p) ? ' <span class="s-iniciada">(iniciada)</span>' : '')
+      + (risco(p) === 0 ? ' <span class="ambar">(muito perdível)</span>' : '');
+    const seguir = await confirmar({
+      titulo: `Você vai perder ${contar(perde.length)}`,
+      corpo: `<p class="nota">Ao ${iniciando ? 'iniciar' : 'concluir'} ${esc(m.pt)}, o prazo destas missões acaba:</p>
+        <ul>${perde.map((p) => `<li>#${p.n} ${esc(p.pt)}${extra(p)}</li>`).join('')}</ul>`,
+      sim: iniciando ? 'Iniciar mesmo assim' : 'Concluir mesmo assim', perigo: true,
     });
+    if (!seguir) return;
   }
+
+  const ganhos = novo === 'concluida'
+    ? trofeusGarantidos(trofeus, new Set(estado.missoes).add(n), estado.trofeus).filter((t) => t.auto.includes(n))
+    : [];
+  // Se a missão deixou de estar concluída, os troféus que dependem dela também não valem.
+  const retirados = antes === 'concluida'
+    ? trofeus.filter((t) => t.auto?.includes(n) && estado.trofeus.has(t.n))
+    : [];
+  ganhos.forEach((t) => estado.trofeus.add(t.n));
+  retirados.forEach((t) => estado.trofeus.delete(t.n));
+  const soma = novo === 'concluida' ? 1 : 0;
+  if (!gravarProgresso(n, novo, soma)) return;
+
+  if (novo === 'concluida' && $('#detalhe').open) $('#detalhe').close();
+  const texto = { pendente: 'voltou a pendente', iniciada: 'iniciada', concluida: 'concluída' }[novo];
+  const sobreTrofeus = [textoTrofeus(ganhos, 'conquistado'), textoTrofeus(retirados, 'desmarcado')].filter(Boolean);
+  avisar([`${nomeMissao(m)} ${texto}`, ...sobreTrofeus].join('. '), () => {
+    ganhos.forEach((t) => estado.trofeus.delete(t.n));
+    retirados.forEach((t) => estado.trofeus.add(t.n));
+    gravarProgresso(n, antes, -soma);
+  });
 }
 
-const textoGanhos = (ganhos) =>
-  `${ganhos.length > 1 ? 'Troféus conquistados' : 'Troféu conquistado'}: ${ganhos.map((t) => t.nome).join(', ')}`;
+const textoTrofeus = (lista, verbo) => (lista.length
+  ? `${lista.length > 1 ? `Troféus ${verbo}s` : `Troféu ${verbo}`}: ${lista.map((t) => t.nome).join(', ')}` : '');
 
 // Uma única vez, para quem já tinha missões concluídas antes deste recurso.
 function aplicarAutomaticosAntigos() {
@@ -374,21 +496,21 @@ function aplicarAutomaticosAntigos() {
   const ganhos = trofeusGarantidos(trofeus, estado.missoes, estado.trofeus);
   ganhos.forEach((t) => estado.trofeus.add(t.n));
   estado.autoAplicado = true;
-  if (salvar() && ganhos.length) avisar(textoGanhos(ganhos));
+  if (salvar() && ganhos.length) avisar(textoTrofeus(ganhos, 'conquistado'));
 }
 
 function marcarTrofeu(n) {
-  const noDetalhe = $('#detalhe').open;
-  if (alternar('trofeus', n) && !noDetalhe) {
-    avisar(`${trofeus.find((t) => t.n === n).nome} conquistado`, () => alternar('trofeus', n));
-  }
+  const feito = !estado.trofeus.has(n);
+  const soma = feito ? 1 : 0;
+  if (!alternarTrofeu(n, soma)) return;
+  avisar(`${trofeus.find((t) => t.n === n).nome} ${feito ? 'conquistado' : 'desmarcado'}`, () => alternarTrofeu(n, -soma));
 }
 
 async function exportar() {
   const agora = new Date();
   const texto = JSON.stringify({
     app: 'kcd2-missoes', versao: 1, exportadoEm: agora.toISOString(),
-    missoes: [...estado.missoes], trofeus: [...estado.trofeus],
+    missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], trofeus: [...estado.trofeus],
   });
   const nome = `kcd2-backup-${agora.toLocaleDateString('sv')}.json`;
   const arquivo = new File([texto], nome, { type: 'application/json' });
@@ -415,7 +537,7 @@ async function exportar() {
   avisar('Backup exportado');
 }
 
-const resumo = (m, t) => `${m} ${m === 1 ? 'missão' : 'missões'} e ${t} ${t === 1 ? 'troféu' : 'troféus'}`;
+const resumo = (m, i, t) => `${m} ${m === 1 ? 'missão concluída' : 'missões concluídas'}, ${i} ${i === 1 ? 'iniciada' : 'iniciadas'} e ${t} ${t === 1 ? 'troféu' : 'troféus'}`;
 
 async function importar(arquivo) {
   let novo;
@@ -428,19 +550,20 @@ async function importar(arquivo) {
   trofeusGarantidos(trofeus, new Set(novo.missoes), new Set(novo.trofeus)).forEach((t) => novo.trofeus.push(t.n));
   const seguir = await confirmar({
     titulo: 'Substituir o progresso?',
-    corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.trofeus.size)}.</p>`,
-    sim: 'Substituir', perigo: estado.missoes.size + estado.trofeus.size > 0,
+    corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.iniciadas.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.iniciadas.size, estado.trofeus.size)}.</p>`,
+    sim: 'Substituir', perigo: estado.missoes.size + estado.iniciadas.size + estado.trofeus.size > 0,
   });
   if (!seguir) return;
   const antes = { ...estado };
-  Object.assign(estado, { missoes: new Set(novo.missoes), trofeus: new Set(novo.trofeus), semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE });
+  Object.assign(estado, { missoes: new Set(novo.missoes), iniciadas: new Set(novo.iniciadas), trofeus: new Set(novo.trofeus), semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE });
   if (!salvar()) return;
   desenhar();
   avisar('Backup importado', () => { Object.assign(estado, antes); salvar(); desenhar(); });
 }
 
 const ACOES = {
-  'marcar-missao': (d) => marcarMissao(+d.n),
+  'marcar-missao': (d) => definirProgresso(+d.n, PROXIMO[progressoDe(+d.n)]),
+  definir: (d) => definirProgresso(+d.n, d.valor),
   'marcar-trofeu': (d) => marcarTrofeu(+d.n),
   'abrir-missao': (d) => abrir('missao', +d.n),
   'abrir-trofeu': (d) => abrir('trofeu', +d.n),
@@ -492,6 +615,12 @@ document.addEventListener('change', (e) => {
     importar(e.target.files[0]);
     e.target.value = '';
   }
+});
+
+$('#detalhe').addEventListener('close', () => {
+  if ($('#detalhe').open) return;
+  ancorarAviso();
+  if (semFoco()) devolverFoco(origem);
 });
 
 window.addEventListener('hashchange', () => {

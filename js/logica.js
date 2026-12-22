@@ -10,7 +10,7 @@ export const STATUS = {
   disponivel: 'Disponível',
   bloqueada: 'Bloqueada',
   perdida: 'Perdida',
-  feita: 'Feita',
+  feita: 'Concluída',
 };
 
 const principais = (missoes) =>
@@ -70,8 +70,12 @@ export function lerBackup(texto, missoes, trofeus) {
     const validos = new Set(itens.map((i) => i.n));
     return [...new Set(lista)].filter((n) => validos.has(n));
   };
+  const concluidas = conhecidos(dados.missoes, missoes);
+  // Backups antigos não têm "iniciadas".
+  const iniciadas = conhecidos(Array.isArray(dados.iniciadas) ? dados.iniciadas : [], missoes);
   return {
-    missoes: conhecidos(dados.missoes, missoes),
+    missoes: concluidas,
+    iniciadas: iniciadas.filter((n) => !concluidas.includes(n)),
     trofeus: conhecidos(dados.trofeus, trofeus),
   };
 }
