@@ -21,17 +21,41 @@ export function principalAtual(missoes, feitas) {
   return principais(missoes).find((n) => !feitas.has(n)) ?? HISTORIA_CONCLUIDA;
 }
 
+/**
+ * Pré-requisitos de uma missão, um por item: { opcoes, basta }. Uma das opções resolve o item.
+ * "basta" diz se é preciso concluir a missão ou se iniciá-la já serve.
+ */
+export const requisitosDe = (m) => [
+  ...(m.requer ?? []).map((r) => ({ opcoes: [r].flat(), basta: 'concluir' })),
+  ...(m.durante ?? []).map((n) => ({ opcoes: [n], basta: 'iniciar' })),
+];
+
+export const cumprido = (r, feitas, iniciadas) =>
+  r.opcoes.some((n) => feitas.has(n) || (r.basta === 'iniciar' && iniciadas.has(n)));
+
 /** Calcula o status de todas as missões. Devolve Map(número -> chave de STATUS). */
-export function calcularStatus(missoes, feitas) {
+export function calcularStatus(missoes, feitas, iniciadas = new Set()) {
   const ordem = principais(missoes);
   const atual = principalAtual(missoes, feitas);
+
+  const porNumero = new Map(missoes.map((m) => [m.n, m]));
+  const perdidas = new Map();
+  // Também se perde a missão que depende de uma perdida, se não houver outra opção.
+  const perdida = (m) => {
+    if (feitas.has(m.n) || m.tipo === 'Principal') return false;
+    if (!perdidas.has(m.n)) {
+      perdidas.set(m.n, Boolean(m.prazo && atual > m.prazo) || requisitosDe(m).some((r) =>
+        !cumprido(r, feitas, iniciadas) && r.opcoes.every((n) => perdida(porNumero.get(n)))));
+    }
+    return perdidas.get(m.n);
+  };
 
   const statusDe = (m) => {
     if (feitas.has(m.n)) return 'feita';
     if (m.tipo === 'Principal') return m.n === atual ? 'atual' : 'bloqueada';
-    if (atual < m.abre) return 'bloqueada';
+    if (perdida(m)) return 'perdida';
+    if (atual < m.abre || !requisitosDe(m).every((r) => cumprido(r, feitas, iniciadas))) return 'bloqueada';
     if (m.prazo) {
-      if (atual > m.prazo) return 'perdida';
       // Urgente: a principal atual é a última antes da que fecha o prazo.
       const anterior = ordem.filter((n) => n < m.prazo).at(-1) ?? 0;
       if (atual >= anterior) return 'urgente';
@@ -49,9 +73,15 @@ export function perdidasAoConcluir(missoes, feitas, n) {
   return missoes.filter((m) => depois.get(m.n) === 'perdida' && antes.get(m.n) !== 'perdida');
 }
 
-/** Das que se perdem com n, as que precisam terminar antes de n começar. As que só abrem durante n ficam de fora. */
+/**
+ * Das que se perdem com n, as que precisam terminar antes de n começar.
+ * As que ainda dá para fazer durante n ficam de fora, assim como as que só se perdem por causa delas.
+ */
 export function perdidasAoIniciar(missoes, feitas, n) {
-  return perdidasAoConcluir(missoes, feitas, n).filter((m) => m.abre !== m.prazo);
+  const duranteN = new Set(missoes.filter((m) => m.abre === m.prazo && m.prazo === n).map((m) => m.n));
+  return perdidasAoConcluir(missoes.filter((m) => !duranteN.has(m.n)).map((m) => ({
+    ...m, requer: m.requer?.filter((r) => ![r].flat().some((x) => duranteN.has(x))),
+  })), feitas, n);
 }
 
 /**

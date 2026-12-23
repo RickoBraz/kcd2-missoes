@@ -1,4 +1,4 @@
-import { STATUS, calcularStatus, principalAtual, perdidasAoConcluir, perdidasAoIniciar, iniciamSozinhas, recuamCom, trofeusGarantidos, lerProgresso, lerBackup } from './logica.js';
+import { STATUS, calcularStatus, requisitosDe, cumprido, principalAtual, perdidasAoConcluir, perdidasAoIniciar, iniciamSozinhas, recuamCom, trofeusGarantidos, lerProgresso, lerBackup } from './logica.js';
 
 const CHAVE = 'kcd2-missoes:progresso';
 const CHAVE_COPIA = 'kcd2-missoes:original-';
@@ -125,6 +125,19 @@ const risco = (m) => (RISCO.includes(m.aviso) ? RISCO.indexOf(m.aviso) : RISCO.l
 const porRisco = (a, b) => risco(a) - risco(b);
 const contar = (k) => `${k} ${k === 1 ? 'missão' : 'missões'}`;
 
+const requisitoCumprido = (r) => cumprido(r, estado.missoes, estado.iniciadas);
+
+/** Uma linha por pré-requisito, com atalho para a missão e se já foi cumprido. */
+const linhasRequisitos = (m) => requisitosDe(m).map((r) => {
+  const nome = (n) => {
+    const x = porNumero.get(n);
+    return escondida(x) ? `#${n}` : `${x.pt} #${n}`;
+  };
+  const feito = requisitoCumprido(r);
+  return `<p>${feito ? '✓' : '○'} ${r.basta === 'concluir' ? 'Concluir' : 'Iniciar'} ${comAtalhos(r.opcoes.map(nome).join(' ou '))}${
+    feito ? ' <span class="s-feita">feito</span>' : ''}</p>`;
+}).join('');
+
 const prioridade = (m) => m.prioridade?.replace(/^\S+\s/, '');
 
 const marca = (tipo, n, marcado, nome) =>
@@ -144,6 +157,10 @@ function itemMissao(m) {
   if (progresso !== 'iniciada' || !['disponivel', 'bloqueada'].includes(s)) meta.push(`<span class="s-${s}">${STATUS[s]}</span>`);
   if (!oculta) {
     if (m.aviso && s !== 'feita') meta.push(`<span class="ambar">${esc(m.aviso)}</span>`);
+    if (s === 'bloqueada') {
+      const faltam = requisitosDe(m).filter((r) => !requisitoCumprido(r));
+      if (faltam.length) meta.push(`<span>Exige ${faltam.map((r) => r.opcoes.map((n) => `#${n}`).join(' ou ')).join(' e também ')}</span>`);
+    }
     if (m.prazo && s !== 'feita') meta.push(`<span>Até #${m.prazo}</span>`);
     const nt = pendentesDa(m.n).length;
     if (nt) meta.push(`<span class="ambar">${nt} ${nt > 1 ? 'troféus' : 'troféu'}</span>`);
@@ -316,6 +333,7 @@ function telaAjustes() {
       <input type="checkbox" id="spoilers" ${estado.ocultarSpoilers ? 'checked' : ''}></label></section>
     <section class="secao"><h2>Sobre os textos</h2>
       <p>Nomes com ≈ são tradução livre. O prazo é o número da missão principal que você só deve iniciar depois de terminar a secundária. Algumas só existem durante uma principal; nesse caso, termine antes de concluí-la.</p>
+      <p>Uma missão com pré-requisitos fica bloqueada até você marcar as missões que ela exige.</p>
       <p class="fraco">Guia de fã, sem vínculo com a Warhorse Studios.</p></section>`;
 }
 
@@ -324,7 +342,7 @@ const telaAtiva = () => (TELAS[location.hash.slice(1)] ? location.hash.slice(1) 
 
 function desenhar() {
   if (!estado) return; // ainda carregando, ou o guia falhou: a mensagem na tela continua valendo
-  status = calcularStatus(missoes, estado.missoes);
+  status = calcularStatus(missoes, estado.missoes, estado.iniciadas);
   const foco = descreverFoco();
   const tela = telaAtiva();
   $('#tela').innerHTML = TELAS[tela]();
@@ -404,7 +422,7 @@ function detalheMissao() {
     ${controleProgresso(m.n)}
     <dl>${linhaDl('Número', `#${m.n} · ${esc(m.tipo)}`)}${linhaDl('Local', esc(m.local))}${linhaDl('Região', m.regiao === 'DLC' ? '' : esc(m.regiao))}
       ${linhaDl('Prioridade', esc(prioridade(m)))}${linhaDl('Aviso', m.aviso && `<span class="ambar">${esc(m.aviso)}</span>`)}
-      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${m.prazo ? linhaDl('Prazo', `Antes de ${m.abre === m.prazo ? 'concluir' : 'iniciar'} ${comAtalhos(`#${m.prazo}`)}`) : ''}
+      ${m.abre && m.abre !== m.n ? linhaDl('Abre em', comAtalhos(`#${m.abre}`)) : ''}${linhaDl('Antes, é preciso', linhasRequisitos(m))}${m.prazo ? linhaDl('Prazo', `Antes de ${m.abre === m.prazo ? 'concluir' : 'iniciar'} ${comAtalhos(`#${m.prazo}`)}`) : ''}
       ${linhaDl('Como começar', comAtalhos(m.comecar))}${linhaDl('Notas', paragrafos(m.notas))}</dl>
     ${ligados.length ? `<h3>Troféus desta missão</h3>${lista(ligados, (t) => itemTrofeu(t, true))}` : ''}
     <div class="botoes">${fechar}</div>`;
