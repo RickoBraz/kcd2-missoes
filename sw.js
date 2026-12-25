@@ -3,7 +3,7 @@ const PREFIXO = 'kcd2-missoes-';
 const CACHE = `${PREFIXO}v1`;
 const ARQUIVOS = [
   './', 'index.html', 'estilo.css', 'manifest.webmanifest',
-  'js/app.js', 'js/logica.js', 'dados/missoes.json', 'dados/trofeus.json',
+  'js/app.js', 'js/logica.js', 'dados/missoes.json', 'dados/trofeus.json', 'dados/habilidades.json',
   'icones/icone-180.png', 'icones/icone-192.png', 'icones/icone-512.png',
 ];
 const ESPERA_MS = 3000;

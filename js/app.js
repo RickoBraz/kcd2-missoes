@@ -13,17 +13,20 @@ const semAcento = (t) => String(t ?? '').normalize('NFD').replace(/\p{M}/gu, '')
 
 let missoes = [];
 let trofeus = [];
+let habilidades = [];
 let porNumero = new Map();
 let status = new Map();
 let avisoTimer;
 let avisoVisivel = false;
 let toqueAnterior = null;
 let ultimoAvanco = -Infinity;
-let aberto = null; // { tipo: 'missao' | 'trofeu', n, revelado }
+let aberto = null; // { tipo: 'missao' | 'trofeu' | 'habilidade', n, revelado }
 let origem = null; // de onde a folha foi aberta, para devolver o foco
 
 const filtroMissoes = { busca: '', status: '', tipo: '', regiao: '', aviso: '' };
 const filtroTrofeus = { situacao: 'pendentes', conteudo: 'Jogo base' };
+const filtroHabilidades = { pericia: '', estilo: '' };
+const FILTROS = { missoes: filtroMissoes, trofeus: filtroTrofeus, habilidades: filtroHabilidades };
 
 /* ---------- Progresso salvo no aparelho ---------- */
 
@@ -41,7 +44,7 @@ function lerAparelho() {
 
 /** Passa a usar o texto salvo. Devolve false se ele for ilegível. */
 function carregar(texto) {
-  const lido = lerProgresso(texto, missoes, trofeus);
+  const lido = lerProgresso(texto, missoes, trofeus, habilidades);
   gravado = texto;
   if (!lido || lido.defeito) originalComDefeito = texto;
   if (!lido && estado) return false; // o que está na memória é melhor do que nada
@@ -51,6 +54,7 @@ function carregar(texto) {
     iniciadas: new Set(salvo.iniciadas),
     sozinhas: new Set(salvo.sozinhas), // das iniciadas, as que o app começou
     trofeus: new Set(salvo.trofeus),
+    habilidades: new Set(salvo.habilidades),
     semBackup: salvo.semBackup ?? 0,
     lembrarEm: salvo.lembrarEm ?? MARCACOES_ATE_LEMBRETE,
     ultimoBackup: salvo.ultimoBackup ?? null,
@@ -63,7 +67,8 @@ function carregar(texto) {
 
 function salvar() {
   const texto = JSON.stringify({
-    ...estado, missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], sozinhas: [...estado.sozinhas], trofeus: [...estado.trofeus],
+    ...estado, missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], sozinhas: [...estado.sozinhas],
+    trofeus: [...estado.trofeus], habilidades: [...estado.habilidades],
   });
   try {
     if (originalComDefeito !== null) {
@@ -92,6 +97,7 @@ function sincronizar() {
 
 const copiar = (e) => ({
   ...e, missoes: new Set(e.missoes), iniciadas: new Set(e.iniciadas), sozinhas: new Set(e.sozinhas), trofeus: new Set(e.trofeus),
+  habilidades: new Set(e.habilidades),
 });
 
 /** Único caminho para alterar o estado: se não der para gravar, nada muda. O objeto anterior fica intacto e serve para desfazer. */
@@ -108,8 +114,8 @@ function mudar(alterar) {
 
 // Só o progresso: preferências mudadas depois continuam como estão.
 const voltarPara = (anterior) => mudar(() => {
-  const { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, semBackup } = copiar(anterior);
-  Object.assign(estado, { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, semBackup });
+  const { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, habilidades: escolhidas, semBackup } = copiar(anterior);
+  Object.assign(estado, { missoes: feitas, iniciadas, sozinhas, trofeus: conquistados, habilidades: escolhidas, semBackup });
 });
 
 /* ---------- Peças de tela ---------- */
@@ -318,6 +324,47 @@ function telaTrofeus() {
     ${lista(itens, itemTrofeu, 'Nenhum troféu com esses filtros.')}`;
 }
 
+const FAIXAS = [
+  ['As mais recomendadas', 'Indicadas por pelo menos 5 dos 9 guias consultados.', (h) => h.guias >= 5],
+  ['Muito boas', 'Indicadas por 3 ou 4 guias.', (h) => h.guias === 3 || h.guias === 4],
+  ['Boas para o seu estilo', 'Indicadas por 2 guias. Dependem de como você joga.', (h) => h.guias < 3],
+];
+
+function itemHabilidade(h) {
+  const escolhida = estado.habilidades.has(h.n);
+  return `<li class="item ${escolhida ? 'feito' : ''}">
+    ${marca('habilidade', h.n, escolhida, `Já escolhi ${h.pt}`)}
+    <button class="abrir" data-acao="abrir-habilidade" data-n="${h.n}">
+      <strong>${esc(h.pt)}</strong>
+      <span>${esc(h.pericia)} · nível ${h.nivel}</span>
+      <span class="efeito">${esc(h.efeito)}</span>
+      <span class="meta"><span class="ambar">${h.guias} de 9 guias</span>${h.requer ? '<span>Exige outra antes</span>' : ''}${
+        h.exclui ? '<span class="s-urgente">Escolha única</span>' : ''}</span>
+    </button></li>`;
+}
+
+function telaHabilidades() {
+  const f = filtroHabilidades;
+  const itens = habilidades.filter((h) => (!f.pericia || h.pericia === f.pericia) && (!f.estilo || h.estilos.includes(f.estilo)));
+  const pendentes = itens.filter((h) => !estado.habilidades.has(h.n));
+  const secao = (titulo, texto, quais) => (quais.length
+    ? `<section class="secao"><h2>${titulo} (${quais.length})</h2><p class="fraco">${texto}</p>${lista(quais, itemHabilidade)}</section>` : '');
+  const pares = (valores, todos) => [['', todos], ...valores.map((v) => [v, v])];
+  const pericias = distintos(habilidades, 'pericia').sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  return `<h1>Habilidades</h1>
+    <p class="fraco dica">Ganhou um ponto? Escolha a perícia e veja o que pegar primeiro.</p>
+    <div class="filtros">
+      ${seletor('habilidades', 'pericia', 'Perícia', pares(pericias, 'Todas'), f.pericia)}
+      ${seletor('habilidades', 'estilo', 'Estilo de jogo', pares([...new Set(habilidades.flatMap((h) => h.estilos))], 'Todos'), f.estilo)}
+    </div>
+    <div class="contagem"><span role="status">${itens.length} ${itens.length === 1 ? 'habilidade' : 'habilidades'}</span>
+    ${f.pericia || f.estilo ? '<button class="link" data-acao="limpar-habilidades">Limpar filtros</button>' : ''}</div>
+    ${itens.length ? '' : '<p class="vazio">Nenhuma habilidade com esses filtros.</p>'}
+    ${FAIXAS.map(([titulo, texto, cabe]) => secao(titulo, texto, pendentes.filter(cabe))).join('')}
+    ${secao('Já escolhidas', 'As que você marcou.', itens.filter((h) => estado.habilidades.has(h.n)))}
+    <p class="fraco secao">Mudou de ideia? A poção ≈ Água do Lete (Lethean Water) devolve os pontos gastos em habilidades, sem baixar seus níveis.</p>`;
+}
+
 function telaAjustes() {
   const data = estado.ultimoBackup
     ? `Último backup: ${new Date(estado.ultimoBackup).toLocaleDateString('pt-BR', { dateStyle: 'long' })}.`
@@ -334,10 +381,11 @@ function telaAjustes() {
     <section class="secao"><h2>Sobre os textos</h2>
       <p>Nomes com ≈ são tradução livre. O prazo é o número da missão principal que você só deve iniciar depois de terminar a secundária. Algumas só existem durante uma principal; nesse caso, termine antes de concluí-la.</p>
       <p>Uma missão com pré-requisitos fica bloqueada até você marcar as missões que ela exige.</p>
+      <p>As habilidades estão na ordem de quantos guias recomendam cada uma. Em alguns níveis e efeitos os guias divergem; confira no jogo antes de gastar o ponto.</p>
       <p class="fraco">Guia de fã, sem vínculo com a Warhorse Studios.</p></section>`;
 }
 
-const TELAS = { agora: telaAgora, missoes: telaMissoes, trofeus: telaTrofeus, ajustes: telaAjustes };
+const TELAS = { agora: telaAgora, missoes: telaMissoes, habilidades: telaHabilidades, trofeus: telaTrofeus, ajustes: telaAjustes };
 const telaAtiva = () => (TELAS[location.hash.slice(1)] ? location.hash.slice(1) : 'agora');
 
 function desenhar() {
@@ -402,7 +450,7 @@ function abrir(tipo, n, revelado = false) {
 }
 
 function desenharDetalhe() {
-  $('#detalhe-corpo').innerHTML = aberto.tipo === 'missao' ? detalheMissao() : detalheTrofeu();
+  $('#detalhe-corpo').innerHTML = { missao: detalheMissao, trofeu: detalheTrofeu, habilidade: detalheHabilidade }[aberto.tipo]();
 }
 
 const linhaDl = (rotulo, valor) => (valor ? `<dt>${rotulo}</dt><dd>${valor}</dd>` : '');
@@ -439,6 +487,18 @@ function detalheTrofeu() {
     ${m ? `<h3>Missão</h3>${lista([m], itemMissao)}` : ''}
     <div class="botoes">${oculto ? '<button class="botao" data-acao="revelar">Mostrar mesmo assim</button>'
       : `<button class="botao ${feito ? '' : 'forte'}" data-acao="marcar-trofeu" data-n="${t.n}">${feito ? 'Desmarcar' : 'Conquistado'}</button>`}${fechar}</div>`;
+}
+
+function detalheHabilidade() {
+  const h = habilidades.find((x) => x.n === aberto.n);
+  const escolhida = estado.habilidades.has(h.n);
+  return `<p class="ambar">Indicada por ${h.guias} de 9 guias</p>
+    <h2 id="detalhe-titulo" tabindex="-1">${esc(h.pt)}</h2><p class="fraco">${esc(h.en)}</p>
+    <p class="nota">${esc(h.efeito)}</p>
+    <dl>${linhaDl('Perícia', esc(h.pericia))}${linhaDl('Exige', `Nível ${h.nivel}${h.requer ? ` e a habilidade ${esc(h.requer)}` : ''}`)}
+      ${linhaDl('Por que pegar', esc(h.porque))}${linhaDl('Estilo', esc(h.estilos.join(', ')))}
+      ${linhaDl('Escolha única', h.exclui && `<span class="s-urgente">Bloqueia ${esc(h.exclui)}.</span>`)}</dl>
+    <div class="botoes"><button class="botao ${escolhida ? '' : 'forte'}" data-acao="marcar-habilidade" data-n="${h.n}">${escolhida ? 'Desmarcar' : 'Já escolhi'}</button>${fechar}</div>`;
 }
 
 /* ---------- Ações ---------- */
@@ -608,11 +668,25 @@ function marcarTrofeu(n) {
   avisar(`${trofeus.find((t) => t.n === n).nome} ${feito ? 'conquistado' : 'desmarcado'}`, () => voltarPara(anterior));
 }
 
+function marcarHabilidade(n) {
+  const escolhida = !estado.habilidades.has(n);
+  const anterior = estado;
+  const salvou = mudar(() => {
+    if (escolhida) estado.habilidades.add(n);
+    else estado.habilidades.delete(n);
+    if (escolhida) estado.semBackup += 1;
+  });
+  if (!salvou) return;
+  if ($('#detalhe').open) $('#detalhe').close();
+  avisar(`${habilidades.find((h) => h.n === n).pt} ${escolhida ? 'marcada' : 'desmarcada'}`, () => voltarPara(anterior));
+}
+
 async function exportar() {
   const agora = new Date();
   const texto = JSON.stringify({
     app: 'kcd2-missoes', versao: 1, exportadoEm: agora.toISOString(),
     missoes: [...estado.missoes], iniciadas: [...estado.iniciadas], sozinhas: [...estado.sozinhas], trofeus: [...estado.trofeus],
+    habilidades: [...estado.habilidades],
   });
   const nome = `kcd2-backup-${agora.toLocaleDateString('sv')}.json`;
   const arquivo = new File([texto], nome, { type: 'application/json' });
@@ -637,12 +711,12 @@ async function exportar() {
   avisar(salvou ? 'Backup exportado' : 'Backup exportado, mas não foi possível anotar a data neste navegador');
 }
 
-const resumo = (m, i, t) => `${m} ${m === 1 ? 'missão concluída' : 'missões concluídas'}, ${i} ${i === 1 ? 'iniciada' : 'iniciadas'} e ${t} ${t === 1 ? 'troféu' : 'troféus'}`;
+const resumo = (m, i, t, h) => `${m} ${m === 1 ? 'missão concluída' : 'missões concluídas'}, ${i} ${i === 1 ? 'iniciada' : 'iniciadas'}, ${t} ${t === 1 ? 'troféu' : 'troféus'} e ${h} ${h === 1 ? 'habilidade' : 'habilidades'}`;
 
 async function importar(arquivo) {
   let novo;
   try {
-    novo = lerBackup(await arquivo.text(), missoes, trofeus);
+    novo = lerBackup(await arquivo.text(), missoes, trofeus, habilidades);
   } catch (e) {
     avisar(e.message);
     return;
@@ -653,16 +727,19 @@ async function importar(arquivo) {
     novo.sozinhas = iniciamSozinhas(missoes, null, feitas).map((m) => m.n);
     novo.iniciadas = novo.sozinhas;
   }
+  const semHabilidades = novo.habilidades === null;
+  novo.habilidades ??= [...estado.habilidades];
   const seguir = await confirmar({
     titulo: 'Substituir o progresso?',
-    corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.iniciadas.length, novo.trofeus.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.iniciadas.size, estado.trofeus.size)}.</p>`,
-    sim: 'Substituir', perigo: estado.missoes.size + estado.iniciadas.size + estado.trofeus.size > 0,
+    corpo: `<p class="nota">No backup: ${resumo(novo.missoes.length, novo.iniciadas.length, novo.trofeus.length, semHabilidades ? 0 : novo.habilidades.length)}. Neste aparelho: ${resumo(estado.missoes.size, estado.iniciadas.size, estado.trofeus.size, estado.habilidades.size)}.</p>${
+      semHabilidades && estado.habilidades.size ? '<p class="nota">Este backup é anterior à aba Habilidades. As que você marcou neste aparelho serão mantidas.</p>' : ''}`,
+    sim: 'Substituir', perigo: estado.missoes.size + estado.iniciadas.size + estado.trofeus.size + estado.habilidades.size > 0,
   });
   if (!seguir || sincronizar()) return;
   const anterior = estado;
   const salvou = mudar(() => Object.assign(estado, {
     missoes: new Set(novo.missoes), iniciadas: new Set(novo.iniciadas), sozinhas: new Set(novo.sozinhas), trofeus: new Set(novo.trofeus),
-    semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE,
+    habilidades: new Set(novo.habilidades), semBackup: 0, lembrarEm: MARCACOES_ATE_LEMBRETE,
   }));
   if (salvou) avisar('Backup importado', () => mudar(() => Object.assign(estado, copiar(anterior))));
 }
@@ -677,6 +754,8 @@ const ACOES = {
   },
   definir: (d) => definirProgresso(+d.n, d.valor),
   'marcar-trofeu': (d) => marcarTrofeu(+d.n),
+  'marcar-habilidade': (d) => marcarHabilidade(+d.n),
+  'abrir-habilidade': (d) => abrir('habilidade', +d.n),
   'abrir-missao': (d) => abrir('missao', +d.n),
   'abrir-trofeu': (d) => abrir('trofeu', +d.n),
   revelar: () => abrir(aberto.tipo, aberto.n, true),
@@ -687,6 +766,10 @@ const ACOES = {
   },
   limpar: () => {
     Object.keys(filtroMissoes).forEach((k) => { filtroMissoes[k] = ''; });
+    desenhar();
+  },
+  'limpar-habilidades': () => {
+    Object.assign(filtroHabilidades, { pericia: '', estilo: '' });
     desenhar();
   },
   exportar,
@@ -713,7 +796,8 @@ document.addEventListener('click', (e) => {
   const alvo = e.target.closest('[data-acao]');
   if (alvo) {
     const { acao, n } = alvo.dataset;
-    const marcado = () => (acao === 'marcar-trofeu' ? estado.trofeus.has(+n) : progressoDe(+n));
+    const marcado = () => (acao === 'marcar-trofeu' ? estado.trofeus.has(+n)
+      : acao === 'marcar-habilidade' ? estado.habilidades.has(+n) : progressoDe(+n));
     const visto = marcado();
     // Se outra aba mudou justamente este item, o toque valia para o que estava na tela antes.
     if (sincronizar() && marcado() !== visto) return;
@@ -734,7 +818,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const { filtro, campo } = e.target.dataset;
   if (filtro) {
-    (filtro === 'missoes' ? filtroMissoes : filtroTrofeus)[campo] = e.target.value;
+    FILTROS[filtro][campo] = e.target.value;
     desenhar();
     $(`[data-filtro="${filtro}"][data-campo="${campo}"]`)?.focus({ preventScroll: true });
   } else if (e.target.id === 'spoilers') {
@@ -773,7 +857,7 @@ async function iniciar() {
     return r.json();
   };
   try {
-    [missoes, trofeus] = await Promise.all([ler('missoes'), ler('trofeus')]);
+    [missoes, trofeus, habilidades] = await Promise.all([ler('missoes'), ler('trofeus'), ler('habilidades')]);
   } catch {
     $('#tela').innerHTML = '<p class="vazio">Não foi possível carregar o guia. Verifique a conexão e abra o app de novo.</p>';
     return;

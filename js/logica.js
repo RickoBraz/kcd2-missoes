@@ -111,10 +111,10 @@ export function trofeusGarantidos(trofeus, missoesFeitas, trofeusFeitos) {
 }
 
 /**
- * Aproveita o que for válido nas listas de progresso: missões e troféus que existem, sem repetição.
+ * Aproveita o que for válido nas listas de progresso: missões, troféus e habilidades que existem, sem repetição.
  * "sozinhas" são as iniciadas que o app começou, não a pessoa. "defeito" diz se algo ficou de fora.
  */
-function aproveitarListas(dados, missoes, trofeus) {
+function aproveitarListas(dados, missoes, trofeus, habilidades) {
   let defeito = false;
   const conhecidos = (lista, itens) => {
     if (lista == null) return [];
@@ -127,14 +127,17 @@ function aproveitarListas(dados, missoes, trofeus) {
   const concluidas = conhecidos(dados.missoes, missoes);
   const iniciadas = conhecidos(dados.iniciadas, missoes.filter((m) => !concluidas.includes(m.n)));
   const sozinhas = conhecidos(dados.sozinhas, missoes.filter((m) => iniciadas.includes(m.n)));
-  return { missoes: concluidas, iniciadas, sozinhas, trofeus: conhecidos(dados.trofeus, trofeus), defeito };
+  return {
+    missoes: concluidas, iniciadas, sozinhas,
+    trofeus: conhecidos(dados.trofeus, trofeus), habilidades: conhecidos(dados.habilidades, habilidades), defeito,
+  };
 }
 
 /**
  * Lê o progresso salvo no aparelho. Nunca lança erro: o que não serve fica de fora e "defeito" avisa.
  * Campo ausente ou inválido volta como null, para o app usar o valor padrão. Texto ilegível devolve null.
  */
-export function lerProgresso(texto, missoes, trofeus) {
+export function lerProgresso(texto, missoes, trofeus, habilidades = []) {
   let dados;
   try {
     dados = JSON.parse(texto) ?? {};
@@ -142,7 +145,7 @@ export function lerProgresso(texto, missoes, trofeus) {
     return null;
   }
   if (typeof dados !== 'object' || Array.isArray(dados)) return null;
-  const lido = aproveitarListas(dados, missoes, trofeus);
+  const lido = aproveitarListas(dados, missoes, trofeus, habilidades);
   const campo = (nome, valido) => {
     const valor = dados[nome] ?? null;
     if (valor === null || valido(valor)) return valor;
@@ -161,8 +164,11 @@ export function lerProgresso(texto, missoes, trofeus) {
   });
 }
 
-/** Valida um arquivo de backup. Lança Error com mensagem para o usuário. */
-export function lerBackup(texto, missoes, trofeus) {
+/**
+ * Valida um arquivo de backup. Lança Error com mensagem para o usuário.
+ * "habilidades" volta como null se o backup é anterior a elas: quem importa mantém as do aparelho.
+ */
+export function lerBackup(texto, missoes, trofeus, habilidades = []) {
   let dados;
   try {
     dados = JSON.parse(texto);
@@ -173,5 +179,7 @@ export function lerBackup(texto, missoes, trofeus) {
     throw new Error('Este arquivo não é um backup deste app.');
   }
   // Backups antigos não têm "iniciadas". Eles também podem ser anteriores aos troféus automáticos; os demais nunca são.
-  return { ...aproveitarListas(dados, missoes, trofeus), antigo: !Array.isArray(dados.iniciadas) };
+  const lido = aproveitarListas(dados, missoes, trofeus, habilidades);
+  if (!Array.isArray(dados.habilidades)) lido.habilidades = null;
+  return { ...lido, antigo: !Array.isArray(dados.iniciadas) };
 }

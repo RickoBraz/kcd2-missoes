@@ -46,10 +46,11 @@ h2 { font-size: 1.25rem; }
   background: var(--painel); border-top: 1px solid var(--linha);
 }
 .abas a {
-  flex: 1; max-width: 170px;
+  flex: 1; min-width: 0; max-width: 170px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  color: var(--fraco); font-size: .8rem; text-decoration: none;
+  color: var(--fraco); font-size: .75rem; text-decoration: none;
 }
+@media (max-width: 340px) { .abas a { font-size: .7rem; } }
 .abas a:focus-visible { outline-offset: -4px; }
 .abas svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .abas a[aria-current] { color: var(--texto); font-weight: 600; }
@@ -115,7 +116,8 @@ progress::-moz-progress-bar { background: var(--azul); }
 .abrir span { display: block; color: var(--fraco); font-size: .875rem; }
 .abrir .meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 2px; }
 .abrir .meta span { display: inline; }
-.feito .abrir strong { color: var(--fraco); }
+.abrir .efeito { margin-top: 4px; color: var(--texto); }
+.feito .abrir strong, .feito .abrir .efeito { color: var(--fraco); }
 .abrir .meta .s-atual, .s-atual { color: var(--azul); }
 .abrir .meta .s-urgente, .s-urgente, .abrir .meta .s-fazerja, .s-fazerja { color: var(--vermelho); }
 .abrir .meta .s-disponivel, .s-disponivel { color: var(--texto); }
@@ -133,6 +135,7 @@ progress::-moz-progress-bar { background: var(--azul); }
 .filtros { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .filtros label { font-size: .8rem; color: var(--fraco); min-width: 0; }
 .filtros select { margin-top: 2px; color: var(--texto); font-size: 1rem; text-overflow: ellipsis; }
+.dica { margin: 6px 0 14px; }
 .contagem { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; color: var(--fraco); font-size: .9rem; }
 
 /* Folhas (detalhe e confirmação) */
